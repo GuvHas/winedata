@@ -9,9 +9,15 @@ from __future__ import annotations
 import logging
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.core import (
+    HomeAssistant,
+    ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
+    callback,
+)
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
@@ -86,6 +92,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: MunskankarnaConfigEntry)
     async_migrate_entity_ids(hass, entry)
 
     coordinator = MunskankarnaCoordinator(hass, entry)
+    # A release found by the first refresh is announced once the entry is
+    # loaded, not during setup: a digest searches on the event, and the
+    # search only reads loaded entries.
+    coordinator.hold_announcements()
 
     # Before the first poll, so a restart reuses the retained releases instead
     # of re-reading release pages that cannot have changed.
@@ -102,7 +112,33 @@ async def async_setup_entry(hass: HomeAssistant, entry: MunskankarnaConfigEntry)
     _async_register_services(hass)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
+    _async_announce_when_loaded(hass, entry, coordinator)
     return True
+
+
+@callback
+def _async_announce_when_loaded(
+    hass: HomeAssistant, entry: MunskankarnaConfigEntry, coordinator: MunskankarnaCoordinator
+) -> None:
+    """Release the first refresh's announcements once the entry is loaded.
+
+    The entry only becomes loaded after this setup returns, so there is no
+    point inside it that a search would already accept. Any other outcome —
+    a setup that fails after this point — drops the held cycle, which was
+    never recorded as announced and so is offered again next time.
+    """
+
+    @callback
+    def on_state_change() -> None:
+        if entry.state is ConfigEntryState.SETUP_IN_PROGRESS:
+            return
+        remove()
+        if entry.state is ConfigEntryState.LOADED:
+            entry.async_create_task(
+                hass, coordinator.async_start_announcing(), "munskankarna announce"
+            )
+
+    remove = entry.async_on_state_change(on_state_change)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: MunskankarnaConfigEntry) -> bool:

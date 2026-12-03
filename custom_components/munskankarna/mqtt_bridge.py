@@ -88,7 +88,8 @@ def build_state_payload(
         "summary": release["summary"],
         # A consumer outside Home Assistant needs the same staleness signal the
         # sensor gets: this may be an earlier poll's wines, republished.
-        "stale": bool(result.get("stale")),
+        # The latest poll failing outright counts too.
+        "stale": coordinator.is_stale(kind),
         "generated_at": coordinator.data["last_success"] if coordinator.data else None,
         "wines": [wine_summary(wine) for wine in result["wines"][:cap]],
     }
