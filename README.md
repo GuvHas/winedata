@@ -356,10 +356,17 @@ an automation acting on the first event gets the best wine.
 
 > [!NOTE]
 > Nothing is announced for wines that were already there when you installed or
-> upgraded. The first poll with no record to compare against seeds quietly, and
-> nothing dated before the newest release on record is announced afterwards —
-> so raising **Releases kept per type** backfills older weeks without notifying
-> you about them.
+> upgraded. The first poll that loads a tasting type seeds it quietly — per
+> type, so turning on another type later, or one that failed on the first poll
+> and recovers, does not announce its back catalogue either. Nothing dated
+> before the newest release on record is announced afterwards, so raising
+> **Releases kept per type** backfills older weeks without notifying you about
+> them.
+
+Every new wine of a release is announced at once, so an automation that
+notifies per wine needs `mode: queued` with room for a whole release. The
+default `single` mode keeps the first wine and drops the rest, and those wines
+are not announced again.
 
 ## Automations
 
@@ -388,6 +395,9 @@ Notify when a genuine bargain lands:
 ```yaml
 automation:
   - alias: "Wine: notify on a high-scoring Fynd"
+    # A release announces its wines together; queue them rather than drop them.
+    mode: queued
+    max: 200
     triggers:
       - trigger: event
         event_type: munskankarna_wine_released

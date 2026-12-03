@@ -105,3 +105,61 @@ def test_the_bargain_filter_matches_the_event_payload() -> None:
                   "vintage", "url", "review_url"):
         assert f"wine.{field}" in source, f"the blueprint never reads {field}"
         assert field in announced, f"the blueprint reads wine.{field}, which is never announced"
+
+
+async def test_a_large_burst_is_delivered_in_full(hass: HomeAssistant) -> None:
+    """Run the real blueprint against a burst while delivery is slow.
+
+    The integration fires every qualifying wine of a cycle in one go and has
+    already recorded them as announced, so whatever the automation drops is
+    never offered again.
+    """
+    import asyncio
+
+    from homeassistant.core import ServiceCall
+    from homeassistant.setup import async_setup_component
+
+    path = BLUEPRINT_DIR / "fynd_alert.yaml"
+    blueprint = _load(path)
+    config = BlueprintInputs(
+        blueprint,
+        {"use_blueprint": {"path": path.name,
+                           "input": {"notify_action": "notify.slow"}}},
+    ).async_substitute()
+    config["id"] = "fynd_burst"
+    config["alias"] = "Fynd burst"
+
+    gate = asyncio.Event()
+    delivered: list[str] = []
+
+    async def slow_notify(call: ServiceCall) -> None:
+        await gate.wait()
+        delivered.append(call.data["message"])
+
+    hass.services.async_register("notify", "slow", slow_notify)
+    assert await async_setup_component(hass, "automation", {"automation": [config]})
+    await hass.async_block_till_done()
+
+    burst = 60
+    for i in range(burst):
+        wine = build_wine("r1", f"Vin {i}", score=16.0)
+        hass.bus.async_fire(
+            "munskankarna_wine_released",
+            {"kind": "tillfalligt-sortiment", "kind_label": "Tillfälligt sortiment",
+             "release_id": "r1", "release_date": "2026-09-11", **wine_summary(wine)},
+        )
+    for _ in range(5):
+        await asyncio.sleep(0)
+    gate.set()
+    await hass.async_block_till_done()
+
+    dropped = burst - len(delivered)
+    assert dropped == 0, f"{dropped} of {burst} qualifying wines were never notified"
+
+
+def test_an_overflow_is_never_silent() -> None:
+    """Any queue has a limit; going past it must leave a trace in the log."""
+    blueprint = _load(BLUEPRINT_DIR / "fynd_alert.yaml")
+    assert blueprint.data.get("max_exceeded", "warning") != "silent", (
+        "an overflowing queue drops notifications without a word"
+    )

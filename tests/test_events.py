@@ -288,3 +288,172 @@ async def test_nothing_is_announced_if_the_record_cannot_be_persisted(
         await coordinator.async_refresh()
 
     assert [e.data["name"] for e in wines] == ["Nytt Vin"]
+
+
+async def test_a_failed_first_write_does_not_turn_history_into_news(
+    hass: HomeAssistant,
+) -> None:
+    """Rolling back the seed has to un-arm the record too.
+
+    The first cycle seeds silently and arms. If that write fails, the rollback
+    used to forget the seeded ids but leave the record armed, so the retry
+    treated the whole unchanged backfill as freshly published.
+    """
+    coordinator, _ = _coordinator(hass)
+    wines = async_capture_events(hass, EVENT_WINE_RELEASED)
+    releases = async_capture_events(hass, EVENT_RELEASE_PUBLISHED)
+
+    site = _Site([WEEK_3, WEEK_2], {"t-2026-09-11": ["Ett Vin"], "t-2026-09-04": ["Ett Till"]})
+    with site.patches()[0], site.patches()[1]:
+        await coordinator.async_load_history()
+        with patch.object(
+            coordinator._store, "async_save", side_effect=OSError("disk full")
+        ):
+            await coordinator.async_refresh()
+        await coordinator.async_refresh()
+
+    assert releases == [], f"the backfill announced {len(releases)} release(s)"
+    assert wines == [], f"the backfill announced {len(wines)} wine(s)"
+
+    # And the retry did seed: something new after it is still news.
+    site.index = [build_release("t-2026-09-18", KIND_TILLFALLIGT, "2026-09-18"),
+                  WEEK_3, WEEK_2]
+    site.pages["t-2026-09-18"] = ["Nytt Vin"]
+    with site.patches()[0], site.patches()[1]:
+        await coordinator.async_refresh()
+    assert [e.data["name"] for e in wines] == ["Nytt Vin"]
+
+
+def _two_kind_site(index: list[dict[str, Any]]):
+    async def fake_index(self) -> list[dict[str, Any]]:  # noqa: ANN001
+        return list(index)
+
+    async def fake_release(self, rid: str, title: str) -> dict:  # noqa: ANN001
+        from custom_components.munskankarna.const import KIND_HITLISTAN
+
+        kind = KIND_TILLFALLIGT if rid.startswith("t-") else KIND_HITLISTAN
+        return {
+            "release": build_release(rid, kind, rid[2:], wine_count=1),
+            "wines": [build_wine(rid, f"Vin {rid}")],
+            "warnings": [],
+            "page_valid": True,
+        }
+
+    return (
+        patch.object(MunskankarnaCoordinator, "_async_fetch_index", new=fake_index),
+        patch.object(MunskankarnaCoordinator, "_async_fetch_release", new=fake_release),
+    )
+
+
+async def test_enabling_a_category_does_not_announce_its_backfill(
+    hass: HomeAssistant,
+) -> None:
+    """Readiness is per category, because a new category has its own history.
+
+    Once Tillfälligt sortiment was seeded the record counted as armed for
+    everything, so turning on Hitlistan announced its retained back catalogue
+    as if it had just been published.
+    """
+    from custom_components.munskankarna.const import KIND_HITLISTAN
+
+    entry = create_entry(
+        hass,
+        options={CONF_KINDS: [KIND_TILLFALLIGT], CONF_HISTORY_COUNT: 2},
+    )
+    coordinator = MunskankarnaCoordinator(hass, entry)
+    index = [WEEK_3, WEEK_2]
+    fetch_index, fetch_release = _two_kind_site(index)
+
+    with fetch_index, fetch_release:
+        await coordinator.async_load_history()
+        await coordinator.async_refresh()
+
+        hass.config_entries.async_update_entry(
+            entry,
+            options={CONF_KINDS: [KIND_TILLFALLIGT, KIND_HITLISTAN],
+                     CONF_HISTORY_COUNT: 2},
+        )
+        index[:] = [
+            WEEK_3, WEEK_2,
+            build_release("h-2026-08-20", KIND_HITLISTAN, "2026-08-20"),
+            build_release("h-2026-07-20", KIND_HITLISTAN, "2026-07-20"),
+        ]
+        releases = async_capture_events(hass, EVENT_RELEASE_PUBLISHED)
+        wines = async_capture_events(hass, EVENT_WINE_RELEASED)
+        await coordinator.async_refresh()
+        assert coordinator.retained(KIND_HITLISTAN), "Hitlistan never loaded"
+        assert releases == [] and wines == [], (
+            f"enabling Hitlistan announced its backfill: "
+            f"{[e.data['release_id'] for e in releases]}"
+        )
+
+        # Its next release is news like any other.
+        index.insert(2, build_release("h-2026-09-20", KIND_HITLISTAN, "2026-09-20"))
+        await coordinator.async_refresh()
+
+    assert [e.data["release_id"] for e in releases] == ["h-2026-09-20"]
+
+
+async def test_a_category_that_recovers_later_does_not_announce_its_backfill(
+    hass: HomeAssistant,
+) -> None:
+    """A category that failed on the first cycle seeds when it first loads."""
+    from custom_components.munskankarna.api import MunskankarnaError
+    from custom_components.munskankarna.const import KIND_HITLISTAN
+
+    entry = create_entry(
+        hass,
+        options={CONF_KINDS: [KIND_TILLFALLIGT, KIND_HITLISTAN], CONF_HISTORY_COUNT: 2},
+    )
+    coordinator = MunskankarnaCoordinator(hass, entry)
+    index = [
+        WEEK_3, WEEK_2,
+        build_release("h-2026-08-20", KIND_HITLISTAN, "2026-08-20"),
+        build_release("h-2026-07-20", KIND_HITLISTAN, "2026-07-20"),
+    ]
+    fetch_index, fetch_release = _two_kind_site(index)
+    hitlistan_down = True
+    real_release = fetch_release.new
+
+    async def flaky(self, rid: str, title: str) -> dict:  # noqa: ANN001
+        if hitlistan_down and rid.startswith("h-"):
+            raise MunskankarnaError("down")
+        return await real_release(self, rid, title)
+
+    releases = async_capture_events(hass, EVENT_RELEASE_PUBLISHED)
+    wines = async_capture_events(hass, EVENT_WINE_RELEASED)
+    with fetch_index, patch.object(
+        MunskankarnaCoordinator, "_async_fetch_release", new=flaky
+    ):
+        await coordinator.async_load_history()
+        await coordinator.async_refresh()
+        assert not coordinator.retained(KIND_HITLISTAN)
+
+        hitlistan_down = False
+        await coordinator.async_refresh()
+
+    assert coordinator.retained(KIND_HITLISTAN)
+    assert releases == [] and wines == [], (
+        f"a recovering category announced its backfill: "
+        f"{[e.data['release_id'] for e in releases]}"
+    )
+
+
+async def test_a_1_2_0_record_keeps_its_categories_armed(hass: HomeAssistant) -> None:
+    """A record from before per-category seeding must not go quiet on upgrade.
+
+    It has no list of seeded categories, but every category it holds a date
+    mark for was seeded, and a new release there is still news.
+    """
+    from custom_components.munskankarna.events import Announcer
+
+    announcer = Announcer(hass)
+    announcer.restore({
+        "releases": ["t-2026-09-04"],
+        "wines": [],
+        "high_water": {KIND_TILLFALLIGT: "2026-09-04"},
+    })
+
+    assert announcer.is_armed(KIND_TILLFALLIGT)
+    assert not announcer.is_armed("hitlistan")
+    assert announcer.as_stored()["seeded"] == [KIND_TILLFALLIGT]

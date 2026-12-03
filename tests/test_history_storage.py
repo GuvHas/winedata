@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from homeassistant.core import HomeAssistant
 
 from custom_components.munskankarna.const import (
@@ -270,3 +271,181 @@ async def test_an_upgrade_persists_the_announcement_record(
 
     assert writes.count == 1, "the seeded announcement record was never persisted"
     assert (await upgraded._store.async_load()).get("seen"), "the record is missing"
+
+
+# -- a malformed cache must be discarded, not trusted ----------------------
+#
+# Validating only that each kind maps to a list let a cached `[{}]` through,
+# and the first cycle then raised `KeyError: 'release'`. Because the cache
+# stays on disk, every retry hit the same failure: a broken cache blocked setup
+# permanently, which is exactly what a cache must never do.
+
+
+def _store_raw(hass_storage: dict, entry_id: str, data: object) -> None:
+    hass_storage[f"{DOMAIN}.history_{entry_id}"] = {
+        "version": 1,
+        "minor_version": 1,
+        "key": f"{DOMAIN}.history_{entry_id}",
+        "data": data,
+    }
+
+
+async def _setup_with_site(hass: HomeAssistant, entry) -> list[str]:  # noqa: ANN001
+    fetched: list[str] = []
+
+    async def fake_fetch(self, rid: str, title: str) -> dict:  # noqa: ANN001
+        fetched.append(rid)
+        return _result(rid)
+
+    with (
+        patch.object(
+            MunskankarnaCoordinator, "_async_fetch_index", new=AsyncMock(return_value=INDEX)
+        ),
+        patch.object(MunskankarnaCoordinator, "_async_fetch_release", new=fake_fetch),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    return fetched
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        ["not", "a", "dict"],
+        "a string",
+        42,
+    ],
+    ids=["list", "string", "number"],
+)
+async def test_a_non_dict_store_does_not_prevent_setup(
+    hass: HomeAssistant, hass_storage: dict, payload: object
+) -> None:
+    entry = create_entry(hass, options={CONF_KINDS: [KIND_TILLFALLIGT]})
+    _store_raw(hass_storage, entry.entry_id, payload)
+
+    await _setup_with_site(hass, entry)
+
+    coordinator = entry.runtime_data
+    assert coordinator.last_update_success is True
+    assert len(coordinator.data["history"][KIND_TILLFALLIGT]) == 3
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {},
+        "not a release",
+        None,
+        {"release": "x", "wines": []},
+        {"release": {"title": "no id"}, "wines": []},
+        {"release": {"id": "t-2026-09-04", "date": 20260904}, "wines": []},
+        {"release": build_release("t-2026-09-04", KIND_TILLFALLIGT, "2026-09-04"),
+         "wines": "not a list"},
+        {"release": build_release("t-2026-09-04", KIND_TILLFALLIGT, "2026-09-04"),
+         "wines": [{"name": "no id"}]},
+    ],
+    ids=["empty", "string", "none", "release-not-dict", "no-id", "bad-date",
+         "wines-not-list", "wine-without-id"],
+)
+async def test_a_malformed_cached_release_is_refetched(
+    hass: HomeAssistant, hass_storage: dict, bad: object
+) -> None:
+    """The bad record is dropped and read again; the good ones are kept."""
+    entry = create_entry(hass, options={CONF_KINDS: [KIND_TILLFALLIGT]})
+    _store_raw(
+        hass_storage,
+        entry.entry_id,
+        {"history": {KIND_TILLFALLIGT: [
+            _result("t-2026-09-11"), bad, _result("t-2026-08-28"),
+        ]}},
+    )
+
+    fetched = await _setup_with_site(hass, entry)
+
+    coordinator = entry.runtime_data
+    assert coordinator.last_update_success is True
+    assert [r["release"]["id"] for r in coordinator.data["history"][KIND_TILLFALLIGT]] == [
+        "t-2026-09-11", "t-2026-09-04", "t-2026-08-28"
+    ]
+    # The current release is always re-read; the malformed one had to be too.
+    # The valid older release was not, so the rest of the cache still counts.
+    assert sorted(fetched) == ["t-2026-09-04", "t-2026-09-11"], fetched
+
+
+async def test_a_malformed_cache_does_not_survive_the_next_write(
+    hass: HomeAssistant, hass_storage: dict
+) -> None:
+    """A retry must not meet the same broken record again."""
+    entry = create_entry(hass, options={CONF_KINDS: [KIND_TILLFALLIGT]})
+    _store_raw(hass_storage, entry.entry_id, {"history": {KIND_TILLFALLIGT: [{}]}})
+
+    await _setup_with_site(hass, entry)
+
+    stored = hass_storage[f"{DOMAIN}.history_{entry.entry_id}"]["data"]["history"]
+    assert all("release" in r for r in stored[KIND_TILLFALLIGT])
+
+
+# -- a restored release stands in for a failed refresh ---------------------
+#
+# After a restart `self.data` is empty, so the carry-over for a kind whose
+# refresh failed found nothing and the kind's current-release sensor went
+# without data, even though a valid release for it had just been restored.
+
+
+async def test_a_restored_release_covers_a_failed_kind_after_restart(
+    hass: HomeAssistant, hass_storage: dict
+) -> None:
+    from custom_components.munskankarna.api import MunskankarnaError
+    from custom_components.munskankarna.const import KIND_HITLISTAN
+
+    entry = create_entry(
+        hass, options={CONF_KINDS: [KIND_TILLFALLIGT, KIND_HITLISTAN]}
+    )
+    monthly = {
+        "release": build_release("h-2026-08-20", KIND_HITLISTAN, "2026-08-20",
+                                 wine_count=1),
+        "wines": [build_wine("h-2026-08-20", "Ett Hitvin")],
+        "warnings": [],
+        "page_valid": True,
+    }
+    _store_raw(
+        hass_storage,
+        entry.entry_id,
+        {"history": {
+            KIND_TILLFALLIGT: [_result("t-2026-09-04")],
+            KIND_HITLISTAN: [monthly],
+        }},
+    )
+
+    index = [
+        build_release("t-2026-09-11", KIND_TILLFALLIGT, "2026-09-11"),
+        build_release("t-2026-09-04", KIND_TILLFALLIGT, "2026-09-04"),
+        build_release("h-2026-08-20", KIND_HITLISTAN, "2026-08-20"),
+    ]
+
+    async def fake_fetch(self, rid: str, title: str) -> dict:  # noqa: ANN001
+        if rid.startswith("h-"):
+            raise MunskankarnaError("Hitlistan is down")
+        return _result(rid)
+
+    with (
+        patch.object(
+            MunskankarnaCoordinator, "_async_fetch_index", new=AsyncMock(return_value=index)
+        ),
+        patch.object(MunskankarnaCoordinator, "_async_fetch_release", new=fake_fetch),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    coordinator = entry.runtime_data
+    assert coordinator.last_update_success is True
+
+    weekly = coordinator.release_for(KIND_TILLFALLIGT)
+    assert weekly["release"]["id"] == "t-2026-09-11"
+    assert not weekly.get("stale")
+
+    hit = coordinator.release_for(KIND_HITLISTAN)
+    assert hit is not None, "the restored Hitlistan release was not published"
+    assert hit["release"]["id"] == "h-2026-08-20"
+    assert hit.get("stale") is True, "a release that did not refresh must say so"
+    assert coordinator.retained(KIND_HITLISTAN), "Hitlistan fell out of history"

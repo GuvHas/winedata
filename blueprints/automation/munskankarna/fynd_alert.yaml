@@ -109,9 +109,14 @@ blueprint:
           selector:
             text:
 
+# Queued so a burst is delivered in order, best wine first. The integration
+# fires every qualifying wine of a release together and records them as
+# announced, so a run dropped here is never offered again: the queue is sized
+# for a whole release with every filter off, and an overflow is logged as a
+# warning rather than swallowed.
 mode: queued
-max: 25
-max_exceeded: silent
+max: 200
+max_exceeded: warning
 
 triggers:
   - trigger: event
