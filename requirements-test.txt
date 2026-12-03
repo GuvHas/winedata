@@ -1,10 +1,10 @@
 # Test toolchain for the Home Assistant integration.
 #
-# Two pins matter here, and they move together:
-#   0.13.195 -> Home Assistant 2024.12.5 (the declared minimum), Python 3.12
-#   0.13.355 -> Home Assistant 2026.8.1  (the primary target), Python 3.14.2+
-# CI runs both. This file installs the floor; see .github/workflows/hacs.yaml.
-pytest-homeassistant-custom-component==0.13.195
+# The harness pin decides the Home Assistant version under test:
+#   0.13.354 -> homeassistant==2026.8.0 (the declared minimum), Python >=3.14.2
+# CI runs this exact pin (and asserts the installed version), plus the latest
+# harness; see .github/workflows/hacs.yaml.
+pytest-homeassistant-custom-component==0.13.354
 beautifulsoup4>=4.12.0
 respx>=0.20.2
 ruff>=0.6.0
