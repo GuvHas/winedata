@@ -171,12 +171,18 @@ def test_hacs_minimum_matches_declared_support() -> None:
     import json as _json
 
     config = _json.loads((REPO_ROOT / "hacs.json").read_text(encoding="utf-8"))
-    assert config["homeassistant"] == "2024.12.0"
+    assert config["homeassistant"] == "2026.8.0"
 
     workflow = (REPO_ROOT / ".github" / "workflows" / "hacs.yaml").read_text(encoding="utf-8")
-    # The floor and the target must both appear in the CI matrix.
-    assert "0.13.195" in workflow, "CI does not test the declared minimum"
-    assert "0.13.355" in workflow, "CI does not test the 2026.8 target"
+    # 0.13.354 is the harness release that pins homeassistant==2026.8.0; CI
+    # must install exactly it and assert the installed core version.
+    assert '"==0.13.354"' in workflow, "CI does not test the declared minimum"
+    assert 'expect_ha: "2026.8.0"' in workflow, "CI does not assert the minimum it installs"
+    assert 'importlib.metadata.version("homeassistant")' in workflow
+
+    # Local tests use the same harness pin as the minimum CI job.
+    requirements = (REPO_ROOT / "requirements-test.txt").read_text(encoding="utf-8")
+    assert "pytest-homeassistant-custom-component==0.13.354" in requirements
 
 
 def test_release_workflow_publishes_a_real_github_release() -> None:

@@ -1,7 +1,7 @@
 # Munskänkarna for Home Assistant
 
 [![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/)
-[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2024.12%2B-41BDF5.svg)](https://www.home-assistant.io/)
+[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2026.8.0%2B-41BDF5.svg)](https://www.home-assistant.io/)
 [![Version](https://img.shields.io/badge/version-1.2.0-blue.svg)](https://github.com/GuvHas/winedata/releases)
 
 Weekly wine reviews from **Munskänkarna**, Sweden's wine society, matched to
@@ -62,12 +62,25 @@ a bargain is one tap from the Systembolaget page.
 
 | | |
 |---|---|
-| Home Assistant | 2024.12 or newer (tested through **2026.8**) |
-| Python | 3.12 – 3.14 (whatever your HA ships) |
+| Home Assistant | **2026.8.0** or newer |
+| Python | 3.14.2 or newer (whatever your HA ships) |
 | Dependencies | `httpx`, `beautifulsoup4` — pure Python, installed automatically |
 | Account | **None.** The review pages are public; a member login is optional |
 
 No API key, no scraping setup, no compiled dependencies.
+
+### Running an older Home Assistant
+
+Releases after 1.3.0 require Home Assistant 2026.8.0. **1.3.0 is the last
+release that supports Home Assistant 2024.12 up to 2026.7** — stay on it
+until you upgrade Home Assistant. HACS refuses to install a release whose
+minimum is newer than your core; to go back to 1.3.0 use **HACS → Munskänkarna
+→ ⋮ → Redownload** and pick `v1.3.0`.
+
+| Integration | Home Assistant |
+|---|---|
+| after 1.3.0 | 2026.8.0 or newer |
+| 1.3.0 and earlier | 2024.12.0 or newer |
 
 ## Installation
 
@@ -734,12 +747,13 @@ Fixed in 1.0.1 — update the integration.
 
 ```bash
 pip install -r requirements-test.txt
-python -m pytest          # 433 tests
+python -m pytest          # 471 tests
 ruff check custom_components tests
 ```
 
-CI runs the suite against the declared minimum (2024.12), the primary target
-(**2026.8**) and whatever Home Assistant ships today, plus a job exercising the
+CI runs the suite against the declared minimum, **exactly 2026.8.0** (the job
+asserts the installed `homeassistant` version before testing), and whatever
+Home Assistant ships today, plus a job exercising the
 Home Assistant-independent modules on Python 3.14, on every pull request and
 every merge to main. It also runs on demand from the Actions tab.
 
