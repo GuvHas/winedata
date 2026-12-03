@@ -289,6 +289,7 @@ class MunskankarnaSearchCard extends HTMLElement {
     this._hass = null;
     this._seq = 0;          // bumped by every search and by Rensa
     this._request = null;   // the last submitted service data, for "Visa fler"
+    this._requestEntry = null; // and the entry it searched
     this._state = { status: "idle" };
     this._entries = null;   // [{entry_id, title}] when known
     this._entriesRequested = false;
@@ -526,12 +527,14 @@ class MunskankarnaSearchCard extends HTMLElement {
   _showMore() {
     if (!this._request) return;
     const limit = Math.min(MAX_LIMIT, (this._request.limit || DEFAULT_LIMIT) + MORE_STEP);
-    this._search({ ...this._request, limit }, true);
+    // The same entry as the rows on screen, whatever the picker says now.
+    this._search({ ...this._request, limit }, true, this._requestEntry);
   }
 
   _clear() {
     this._seq += 1; // anything still in flight is now stale
     this._request = null;
+    this._requestEntry = null;
     const form = this._q("form");
     form.reset();
     this._q("#more").open = false;
@@ -543,10 +546,10 @@ class MunskankarnaSearchCard extends HTMLElement {
 
   // -- calling the action ---------------------------------------------------
 
-  async _search(data, more) {
+  async _search(data, more, entry) {
     const seq = ++this._seq;
     const request = { ...data };
-    const entryId = this._selectedEntry();
+    const entryId = more ? entry : this._selectedEntry();
     const serviceData = entryId ? { ...request, config_entry_id: entryId } : request;
     const previous = this._state.response;
     this._state = { status: "loading", more, response: more ? previous : undefined };
@@ -570,6 +573,7 @@ class MunskankarnaSearchCard extends HTMLElement {
     }
     if (seq !== this._seq) return; // a newer search or Rensa won
     this._request = request;
+    this._requestEntry = entryId;
     this._state = { status: "done", response };
     this._render();
   }
@@ -709,10 +713,11 @@ function checked(form, name) {
 function freshnessLines(res) {
   const categories = res.categories || {};
   const criteria = res.criteria || {};
-  // Categories in scope: those the rows came from, or those the query named.
-  const kinds = new Set(res.wines.map((w) => w.kind));
-  if (!kinds.size) for (const k of criteria.kinds || []) kinds.add(k);
-  if (!kinds.size) for (const k of Object.keys(categories)) kinds.add(k);
+  // Every category the search covered — not only those with rows on screen,
+  // so a category that failed to refresh is reported even when none of its
+  // wines matched or made the first page.
+  const named = criteria.kinds && criteria.kinds.length ? criteria.kinds : null;
+  const kinds = named || Object.keys(categories);
   const lines = [];
   for (const kind of kinds) {
     const c = categories[kind];

@@ -369,6 +369,45 @@ test("with several entries the card offers a picker and passes config_entry_id",
   await context.close();
 });
 
+test("Visa fler keeps the entry the rows came from, even if the picker changed", async () => {
+  const { context, card, calls } = await open(PHONE, {
+    entries: [
+      { entry_id: "entry1", title: "Munskänkarna", state: "loaded" },
+      { entry_id: "entry2", title: "Munskänkarna (konto 2)", state: "loaded" },
+    ],
+    expectEntry: "entry1",
+  });
+  const picker = card.locator("#entry");
+  await picker.waitFor();
+  await picker.selectOption("entry1");
+  await card.locator("#search").click();
+  await settled(card);
+  await picker.selectOption("entry2"); // changed, not searched
+  await card.locator("#showmore").click();
+  await card.locator("li.wine").nth(29).waitFor();
+  assert.deepEqual(calls.map((c) => [c.config_entry_id, c.limit]), [["entry1", 10], ["entry1", 30]]);
+  await context.close();
+});
+
+test("freshness covers every searched category, not only those with rows", async () => {
+  const { context, card } = await open(PHONE);
+  await card.locator("#query").fill("Zinfandel");
+  await card.locator("#search").click();
+  await settled(card);
+  // No rows at all, yet the stale Hitlista is still reported.
+  assert.match(await status(card).innerText(), /Hitlista: visar sparade resultat/);
+  await card.locator("#clear").click();
+  await card.locator("#fynd").check();
+  await card.locator("#more summary").click();
+  await chip(card, "Tillfälligt sortiment");
+  await card.locator("#current_only").check();
+  await card.locator("#search").click();
+  await settled(card);
+  // Scoped to Tillfälligt sortiment: Hitlista is outside this search.
+  assert.doesNotMatch(await status(card).innerText(), /Hitlista/);
+  await context.close();
+});
+
 test("scraped text is shown as text and unsafe links are dropped", async () => {
   const { context, page, card } = await open(PHONE, {
     override: (name, env) => {
