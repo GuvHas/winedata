@@ -135,6 +135,26 @@ KIND_LABELS: Final[dict[str, str]] = {
 # --- Services ---------------------------------------------------------------
 SERVICE_TRIGGER_SYNC: Final = "trigger_sync"
 SERVICE_PUBLISH_MQTT: Final = "publish_mqtt"
+SERVICE_SEARCH_WINES: Final = "search_wines"
+
+# --- Archive search ---------------------------------------------------------
+#: Colours as the parser normalises them.
+COLORS: Final[tuple[str, ...]] = (
+    "red", "white", "rose", "sparkling", "fortified", "dessert", "other",
+)
+SORT_SCORE: Final = "score"
+SORT_PRICE: Final = "price"
+SORT_PRICE_PER_LITRE: Final = "price_per_litre"
+SORT_NEWEST: Final = "newest"
+SORT_ORDERS: Final[tuple[str, ...]] = (
+    SORT_SCORE, SORT_PRICE, SORT_PRICE_PER_LITRE, SORT_NEWEST,
+)
+#: Rows a search returns when the caller does not say.
+DEFAULT_SEARCH_LIMIT: Final = 10
+#: Ceiling on returned rows. Response data is not recorded, but it is held in
+#: a script's variables and often templated into a notification; the total
+#: match count is always reported, so a caller that needs more narrows down.
+MAX_SEARCH_LIMIT: Final = 100
 
 # --- Value verdicts, best first --------------------------------------------
 VALUE_FYND: Final = "fynd"

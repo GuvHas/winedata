@@ -1,0 +1,203 @@
+blueprint:
+  name: "Munskänkarna: one digest per release"
+  description: >-
+    Send one notification per new Munskänkarna release, listing the wines that
+    match your preferences — "3 wines matched", with the best of them, their
+    scores, prices and links — instead of a notification per wine.
+
+    Fires on `munskankarna_release_published` and asks
+    `munskankarna.search_wines` for that release's matches, so it reads the
+    integration's local archive and makes no request to Munskänkarna. A release
+    with no matching wine sends nothing. Leave a filter at its default to
+    ignore it.
+  domain: automation
+  homeassistant:
+    min_version: "2024.12.0"
+  source_url: https://github.com/GuvHas/winedata/blob/main/blueprints/automation/munskankarna/release_digest.yaml
+  input:
+    what_counts:
+      name: What counts as a match
+      icon: mdi:glass-wine
+      collapsed: false
+      input:
+        bargains_only:
+          name: Bargains only
+          description: Only wines Munskänkarna marks as *Fynd*.
+          default: false
+          selector:
+            boolean:
+        min_score:
+          name: Minimum score
+          description: Munskänkarna's 20-point scale. 0 accepts any score, including unrated wines.
+          default: 15
+          selector:
+            number:
+              min: 0
+              max: 20
+              step: 0.5
+              mode: slider
+        max_price:
+          name: Maximum price
+          description: In SEK. 0 accepts any price, including wines with no price listed.
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 2000
+              step: 10
+              unit_of_measurement: kr
+              mode: box
+    narrow_it_down:
+      name: Narrow it down
+      icon: mdi:filter-variant
+      collapsed: true
+      input:
+        kinds:
+          name: Tasting types
+          description: Leave empty for every type the integration tracks.
+          default: []
+          selector:
+            select:
+              multiple: true
+              options:
+                - label: Tillfälligt sortiment
+                  value: tillfalligt-sortiment
+                - label: Fast sortiment
+                  value: fast-sortiment
+                - label: Hitlista
+                  value: hitlistan
+                - label: Lokalt och småskaligt
+                  value: lokalt-och-smaskaligt
+                - label: Ordervaror på Systembolaget
+                  value: bestallningssortimentet
+                - label: Webbhandlare
+                  value: webbviner
+                - label: Temaprovning
+                  value: temaprovning
+        colors:
+          name: Colours
+          description: Leave empty for every colour.
+          default: []
+          selector:
+            select:
+              multiple: true
+              options:
+                - label: Rött
+                  value: red
+                - label: Vitt
+                  value: white
+                - label: Rosé
+                  value: rose
+                - label: Mousserande
+                  value: sparkling
+                - label: Starkvin
+                  value: fortified
+                - label: Dessertvin
+                  value: dessert
+        countries:
+          name: Countries
+          description: >-
+            As Munskänkarna writes them, in Swedish — for example Italien,
+            Spanien, Frankrike. Case-insensitive. Leave empty for every country.
+          default: []
+          selector:
+            text:
+              multiple: true
+        regions:
+          name: Regions
+          description: >-
+            Matches anywhere in the region, so "Rioja" also finds "Rioja Alta".
+            Leave empty for every region.
+          default: []
+          selector:
+            text:
+              multiple: true
+        producers:
+          name: Producers
+          description: Matches anywhere in the producer's name. Leave empty for every producer.
+          default: []
+          selector:
+            text:
+              multiple: true
+    delivery:
+      name: Delivery
+      icon: mdi:cellphone-message
+      collapsed: false
+      input:
+        notify_action:
+          name: Notify service
+          description: For example `notify.mobile_app_din_telefon`.
+          default: notify.persistent_notification
+          selector:
+            text:
+        shown:
+          name: Wines listed
+          description: How many of the matches the notification lists, best first.
+          default: 3
+          selector:
+            number:
+              min: 1
+              max: 10
+              mode: box
+
+# Queued: a cycle can announce more than one release at once (two categories
+# publishing the same week), and each should get its own digest.
+mode: queued
+max: 20
+max_exceeded: warning
+
+triggers:
+  - trigger: event
+    event_type: munskankarna_release_published
+
+variables:
+  bargains_only: !input bargains_only
+  min_score: !input min_score
+  max_price: !input max_price
+  kinds: !input kinds
+  colors: !input colors
+  countries: !input countries
+  regions: !input regions
+  producers: !input producers
+  shown: !input shown
+  release: "{{ trigger.event.data }}"
+  # The event names the entry that announced it, so the search reads that
+  # entry's archive even with several sites configured.
+  # Only the filters that were set: search_wines treats a set filter as
+  # excluding wines that lack the field, which is not what a default means.
+  search: >-
+    {% set d = {'release_ids': [release.release_id], 'limit': shown | int} %}
+    {% if release.config_entry_id %}{% set d = dict(d, config_entry_id=release.config_entry_id) %}{% endif %}
+    {% if bargains_only %}{% set d = dict(d, values=['fynd']) %}{% endif %}
+    {% if min_score > 0 %}{% set d = dict(d, min_score=min_score) %}{% endif %}
+    {% if max_price > 0 %}{% set d = dict(d, max_price_sek=max_price) %}{% endif %}
+    {% if colors | count %}{% set d = dict(d, colors=colors) %}{% endif %}
+    {% if countries | count %}{% set d = dict(d, countries=countries) %}{% endif %}
+    {% if regions | count %}{% set d = dict(d, regions=regions) %}{% endif %}
+    {% if producers | count %}{% set d = dict(d, producers=producers) %}{% endif %}
+    {{ d }}
+
+conditions:
+  - condition: template
+    value_template: "{{ kinds | count == 0 or release.kind in kinds }}"
+
+actions:
+  - action: munskankarna.search_wines
+    data: "{{ search }}"
+    response_variable: matches
+  - condition: template
+    value_template: "{{ matches.total > 0 }}"
+  - action: !input notify_action
+    data:
+      title: >-
+        {{ (matches.categories.get(release.kind) or {}).get('kind_label')
+        or release.kind_label or release.kind }}: {{ matches.total }}
+        {{ 'vin matchade' if matches.total == 1 else 'viner matchade' }}
+      # A literal block, so each wine keeps its own line.
+      message: |-
+        {% for w in matches.wines -%}
+        {{ w.name }}{% if w.vintage %} {{ w.vintage }}{% endif %} — {% if w.score is not none %}{{ w.score }}/20{% else %}obetygsatt{% endif %}{% if w.price is not none %}, {{ w.price | round(0) | int }} kr{% endif %}{% if w.value == 'fynd' %} ⭐{% endif %}
+        {% endfor -%}
+        {% if matches.truncated %}… och {{ matches.total - matches.returned }} till{% endif %}
+      data:
+        url: "{{ release.url }}"

@@ -92,6 +92,33 @@ blueprint:
                   value: fortified
                 - label: Dessertvin
                   value: dessert
+        countries:
+          name: Countries
+          description: >-
+            As Munskänkarna writes them, in Swedish — for example Italien,
+            Spanien, Frankrike. Case-insensitive. Leave empty for every country.
+          default: []
+          selector:
+            text:
+              multiple: true
+        regions:
+          name: Regions
+          description: >-
+            Matches anywhere in the region, so "Rioja" also finds "Rioja Alta".
+            Leave empty for every region.
+          default: []
+          selector:
+            text:
+              multiple: true
+        producers:
+          name: Producers
+          description: >-
+            Matches anywhere in the producer's name. Leave empty for every
+            producer.
+          default: []
+          selector:
+            text:
+              multiple: true
     delivery:
       name: Delivery
       icon: mdi:cellphone-message
@@ -123,11 +150,17 @@ triggers:
     event_type: munskankarna_wine_released
 
 variables:
+  input_countries: !input countries
+  input_regions: !input regions
+  input_producers: !input producers
   bargains_only: !input bargains_only
   min_score: !input min_score
   max_price: !input max_price
   kinds: !input kinds
   colors: !input colors
+  countries: "{{ (input_countries | default([])) | map('lower') | list }}"
+  regions: "{{ (input_regions | default([])) | map('lower') | list }}"
+  producers: "{{ (input_producers | default([])) | map('lower') | list }}"
   wine: "{{ trigger.event.data }}"
 
 conditions:
@@ -139,7 +172,12 @@ conditions:
          and (min_score == 0 or (wine.score is not none and wine.score >= min_score))
          and (max_price == 0 or (wine.price is not none and wine.price <= max_price))
          and (kinds | count == 0 or wine.kind in kinds)
-         and (colors | count == 0 or wine.color in colors) }}
+         and (colors | count == 0 or wine.color in colors)
+         and (countries | count == 0 or (wine.country or '') | lower in countries)
+         and (regions | count == 0
+              or regions | select('in', (wine.region or '') | lower) | list | count > 0)
+         and (producers | count == 0
+              or producers | select('in', (wine.producer or '') | lower) | list | count > 0) }}
 
 actions:
   - action: !input notify_action

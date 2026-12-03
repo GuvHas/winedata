@@ -317,12 +317,17 @@ def _latest_release_attributes(
             "releases": [
                 {
                     "kind": kind,
+                    "kind_label": KIND_LABELS.get(kind, kind),
                     "title": truncate(
                         markdown_safe(result["release"]["title"]), MAX_TITLE_LENGTH
                     ),
                     "date": result["release"]["date"],
                     "wine_count": result["release"]["wine_count"],
                     "url": result["release"]["url"],
+                    # Per category, because they refresh independently: one
+                    # can be served from cache while another loaded today.
+                    "stale": bool(result.get("stale")),
+                    "last_checked": coordinator.last_checked(kind),
                 }
                 for kind, result in items[:count]
             ]
@@ -643,6 +648,9 @@ class MunskankarnaReleaseSensor(MunskankarnaEntity):
                 # previous result was carried over. Serving last week's wines
                 # is better than blanking the sensor, but it must not be silent.
                 "stale": bool(result.get("stale")),
+                # When this category's current release was last read
+                # successfully. Older than the last poll when it is stale.
+                "last_checked": self.coordinator.last_checked(self._kind),
                 "summary": truncate(
                     markdown_safe(release["summary"]), MAX_SUMMARY_LENGTH
                 ),
@@ -672,6 +680,7 @@ class MunskankarnaReleaseSensor(MunskankarnaEntity):
             "release_id": release["id"],
             "release_date": release["date"],
             "stale": bool(result.get("stale")),
+            "last_checked": self.coordinator.last_checked(self._kind),
             "wines_shown": 0,
             "truncated": True,
             "wines": [],

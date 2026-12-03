@@ -116,9 +116,21 @@ def test_services_yaml_matches_registered_services() -> None:
     services = yaml.safe_load((COMPONENT / "services.yaml").read_text(encoding="utf-8"))
     source = (COMPONENT / "__init__.py").read_text(encoding="utf-8")
 
-    assert set(services) == {"trigger_sync", "publish_mqtt"}
+    assert set(services) == {"trigger_sync", "publish_mqtt", "search_wines"}
     for name in services:
         assert name in source
+
+
+def test_search_wines_documents_every_field_it_accepts() -> None:
+    """The action's UI form and its schema must offer the same fields."""
+    import yaml
+
+    from custom_components.munskankarna import SEARCH_WINES_SCHEMA
+
+    services = yaml.safe_load((COMPONENT / "services.yaml").read_text(encoding="utf-8"))
+    documented = set(services["search_wines"]["fields"])
+    accepted = {str(key) for key in SEARCH_WINES_SCHEMA.schema}
+    assert documented == accepted
 
 
 def test_no_blocking_io_in_the_event_loop() -> None:

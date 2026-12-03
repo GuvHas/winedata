@@ -26,3 +26,199 @@ publish_mqtt:
       default: true
       selector:
         boolean:
+
+search_wines:
+  name: Search wines
+  description: >-
+    Search every wine in the retained releases and return the matches as
+    response data. Reads the local archive only: no request is made to
+    Munskänkarna. Every filter left empty matches everything; a filter that is
+    set excludes wines missing that field.
+  fields:
+    config_entry_id:
+      name: Config entry
+      description: Which entry to search. Only needed with more than one entry.
+      required: false
+      selector:
+        config_entry:
+          integration: munskankarna
+    kinds:
+      name: Tasting types
+      required: false
+      example: '["tillfalligt-sortiment", "hitlistan"]'
+      selector:
+        select:
+          multiple: true
+          options:
+            - label: Tillfälligt sortiment
+              value: tillfalligt-sortiment
+            - label: Fast sortiment
+              value: fast-sortiment
+            - label: Hitlista
+              value: hitlistan
+            - label: Lokalt och småskaligt
+              value: lokalt-och-smaskaligt
+            - label: Ordervaror
+              value: bestallningssortimentet
+            - label: Webbviner
+              value: webbviner
+            - label: Temaprovning
+              value: temaprovning
+    colors:
+      name: Colours
+      required: false
+      example: '["red"]'
+      selector:
+        select:
+          multiple: true
+          options:
+            - label: Rött
+              value: red
+            - label: Vitt
+              value: white
+            - label: Rosé
+              value: rose
+            - label: Mousserande
+              value: sparkling
+            - label: Starkvin
+              value: fortified
+            - label: Dessertvin
+              value: dessert
+            - label: Övrigt
+              value: other
+    countries:
+      name: Countries
+      description: As Munskänkarna writes them, in Swedish. Case-insensitive, exact.
+      required: false
+      example: '["Italien", "Spanien"]'
+      selector:
+        text:
+          multiple: true
+    regions:
+      name: Regions
+      description: Case-insensitive; matches anywhere in the region, so "Rioja" finds "Rioja Alta".
+      required: false
+      example: '["Toscana"]'
+      selector:
+        text:
+          multiple: true
+    producers:
+      name: Producers
+      description: Case-insensitive; matches anywhere in the producer name.
+      required: false
+      example: '["Antinori"]'
+      selector:
+        text:
+          multiple: true
+    query:
+      name: Free text
+      description: Matches anywhere in the wine name, producer or grapes.
+      required: false
+      example: nebbiolo
+      selector:
+        text:
+    values:
+      name: Value verdicts
+      required: false
+      example: '["fynd"]'
+      selector:
+        select:
+          multiple: true
+          options:
+            - label: Fynd
+              value: fynd
+            - label: Mer än prisvärt
+              value: mer-an-prisvart
+            - label: Prisvärt
+              value: prisvart
+            - label: Ej prisvärt
+              value: ej-prisvart
+    min_score:
+      name: Minimum score
+      required: false
+      example: 16
+      selector:
+        number:
+          min: 0
+          max: 20
+          step: 0.5
+    max_score:
+      name: Maximum score
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 20
+          step: 0.5
+    min_price_sek:
+      name: Minimum price
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 100000
+          unit_of_measurement: kr
+          mode: box
+    max_price_sek:
+      name: Maximum price
+      required: false
+      example: 300
+      selector:
+        number:
+          min: 0
+          max: 100000
+          unit_of_measurement: kr
+          mode: box
+    release_ids:
+      name: Releases
+      description: >-
+        Only these releases, by id. A digest automation passes the id from the
+        munskankarna_release_published event.
+      required: false
+      selector:
+        text:
+          multiple: true
+    released_since:
+      name: Released since
+      description: Skip releases dated before this day.
+      required: false
+      selector:
+        date:
+    current_only:
+      name: Current releases only
+      description: Only each tasting type's newest retained release.
+      required: false
+      default: false
+      selector:
+        boolean:
+    sort:
+      name: Sort by
+      required: false
+      default: score
+      selector:
+        select:
+          options:
+            - label: Best first (score, then value, then price)
+              value: score
+            - label: Cheapest first
+              value: price
+            - label: Cheapest per litre first
+              value: price_per_litre
+            - label: Newest release first
+              value: newest
+    limit:
+      name: Limit
+      description: How many wines to return. The total match count is always reported.
+      required: false
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 100
+          mode: box
+    include_notes:
+      name: Include tasting notes
+      required: false
+      default: false
+      selector:
+        boolean:
