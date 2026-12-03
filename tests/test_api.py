@@ -387,3 +387,63 @@ async def test_login_accepts_the_logged_in_chrome_as_proof() -> None:
     async with client:
         assert await client.async_login() is True
         assert client.authenticated is True
+
+
+# -- credentials only travel over HTTPS ---------------------------------------
+
+HTTP_BASE = DEFAULT_BASE_URL.replace("https://", "http://")
+
+
+@respx.mock
+async def test_credentials_are_never_sent_to_a_plain_http_base_url() -> None:
+    """Refused before any request, so an existing http:// entry is covered too."""
+    from custom_components.munskankarna.api import InsecureTransport
+
+    client = MunskankarnaClient(HTTP_BASE, username="member", password="secret")
+    async with client:
+        with pytest.raises(InsecureTransport):
+            await client.async_login()
+    assert respx.calls.call_count == 0
+
+
+@respx.mock
+async def test_an_http_base_url_still_works_anonymously() -> None:
+    respx.get(HTTP_BASE + "/x").mock(return_value=httpx.Response(200, text="ok"))
+    async with MunskankarnaClient(HTTP_BASE) as client:
+        assert await client.async_login() is False
+        assert await client.fetch_text("/x") == "ok"
+
+
+@respx.mock
+async def test_the_login_post_is_not_followed_to_plain_http() -> None:
+    """A 307/308 resends the body; it must not carry the password off HTTPS."""
+    from custom_components.munskankarna.api import InsecureTransport
+
+    respx.get(DEFAULT_BASE_URL + "/").mock(return_value=httpx.Response(200, text=LOGIN_PAGE))
+    respx.post(DEFAULT_BASE_URL + "/").mock(
+        return_value=httpx.Response(307, headers={"Location": HTTP_BASE + "/login"})
+    )
+    downgraded = respx.post(HTTP_BASE + "/login").mock(
+        return_value=httpx.Response(200, text=LOGGED_IN_PAGE)
+    )
+    client = MunskankarnaClient(DEFAULT_BASE_URL, username="member", password="secret")
+    async with client:
+        with pytest.raises(InsecureTransport):
+            await client.async_login()
+    assert downgraded.call_count == 0
+    assert client.authenticated is False
+
+
+@respx.mock
+async def test_a_login_redirect_within_https_is_still_followed() -> None:
+    """Umbraco answers a good login with a redirect back to a page."""
+    respx.get(DEFAULT_BASE_URL + "/").mock(return_value=httpx.Response(200, text=LOGIN_PAGE))
+    respx.post(DEFAULT_BASE_URL + "/").mock(
+        return_value=httpx.Response(302, headers={"Location": DEFAULT_BASE_URL + "/medlem"})
+    )
+    respx.get(DEFAULT_BASE_URL + "/medlem").mock(
+        return_value=httpx.Response(200, text=LOGGED_IN_PAGE)
+    )
+    client = MunskankarnaClient(DEFAULT_BASE_URL, username="member", password="secret")
+    async with client:
+        assert await client.async_login() is True

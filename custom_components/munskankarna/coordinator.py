@@ -16,12 +16,18 @@ from typing import Any, Final, TypedDict
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryError
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util.ssl import get_default_context
 
-from .api import InvalidAuth, MunskankarnaClient, MunskankarnaError, RateLimited
+from .api import (
+    InsecureTransport,
+    InvalidAuth,
+    MunskankarnaClient,
+    MunskankarnaError,
+    RateLimited,
+)
 from .const import (
     CONF_BASE_URL,
     CONF_HISTORY_COUNT,
@@ -639,6 +645,13 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 self._begin_cooldown(err.retry_after)
                 raise UpdateFailed(
                     f"Rate limited by Munskänkarna: {err}. Consider a longer update interval."
+                ) from err
+            except InsecureTransport as err:
+                # Not retried and not a reauth: new credentials would go the
+                # same way. Only a different address fixes it.
+                raise ConfigEntryError(
+                    "Member credentials need an https:// address; remove this entry "
+                    "and add Munskänkarna again with an https:// base URL"
                 ) from err
             except InvalidAuth as err:
                 raise ConfigEntryAuthFailed(

@@ -378,3 +378,75 @@ async def test_options_flow_configures_the_retention_depth(hass: HomeAssistant) 
             CONF_KINDS: [KIND_TILLFALLIGT],
         })
     assert DEFAULT_HISTORY_COUNT <= MAX_HISTORY_COUNT
+
+
+# -- member credentials require HTTPS ------------------------------------------
+
+HTTP_BASE = DEFAULT_BASE_URL.replace("https://", "http://")
+
+
+async def test_setup_refuses_credentials_for_an_http_url(hass: HomeAssistant) -> None:
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    with patch(VALIDATE, new=AsyncMock()) as validate:
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_BASE_URL: HTTP_BASE, CONF_USERNAME: "member", CONF_PASSWORD: "secret"},
+        )
+    assert result["type"] is data_entry_flow.FlowResultType.FORM
+    assert result["errors"] == {CONF_BASE_URL: "https_required"}
+    validate.assert_not_awaited()
+
+
+async def test_setup_still_accepts_an_http_url_without_credentials(
+    hass: HomeAssistant, mock_setup_entry
+) -> None:
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    with patch(VALIDATE, new=AsyncMock(return_value={"authenticated": False,
+                                                     "release_count": 3})):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_BASE_URL: HTTP_BASE}
+        )
+        await hass.async_block_till_done()
+    assert result["type"] is data_entry_flow.FlowResultType.CREATE_ENTRY
+
+
+async def test_reauth_refuses_to_send_credentials_over_http(hass: HomeAssistant) -> None:
+    entry = create_entry(
+        hass, data={CONF_BASE_URL: HTTP_BASE, CONF_USERNAME: "member", CONF_PASSWORD: "old"}
+    )
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": "reauth", "entry_id": entry.entry_id}, data=dict(entry.data)
+    )
+    with patch(VALIDATE, new=AsyncMock()) as validate:
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_USERNAME: "member", CONF_PASSWORD: "new"}
+        )
+    assert result["type"] is data_entry_flow.FlowResultType.FORM
+    assert result["errors"] == {"base": "https_required"}
+    validate.assert_not_awaited()
+    assert entry.data[CONF_PASSWORD] == "old"
+
+
+async def test_an_existing_http_entry_with_credentials_fails_setup_without_a_request(
+    hass: HomeAssistant,
+) -> None:
+    import httpx
+    import respx
+    from homeassistant.config_entries import ConfigEntryState
+
+    entry = create_entry(
+        hass,
+        data={CONF_BASE_URL: HTTP_BASE, CONF_USERNAME: "member", CONF_PASSWORD: "secret"},
+        options={CONF_KINDS: [KIND_TILLFALLIGT]},
+    )
+    with respx.mock(assert_all_called=False) as router:
+        router.route().mock(return_value=httpx.Response(200, text=""))
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert router.calls.call_count == 0
+    # A configuration problem, not a transient one: no retry loop.
+    assert entry.state is ConfigEntryState.SETUP_ERROR

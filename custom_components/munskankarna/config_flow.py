@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import urlsplit
 
 import voluptuous as vol
 from homeassistant.config_entries import (
@@ -79,6 +80,10 @@ STEP_REAUTH_SCHEMA = vol.Schema(
 )
 
 
+def _is_https(url: str) -> bool:
+    return urlsplit(url).scheme.lower() == "https"
+
+
 def _kind_options() -> list[SelectOptionDict]:
     return [SelectOptionDict(value=kind, label=KIND_LABELS[kind]) for kind in ALL_KINDS]
 
@@ -104,6 +109,18 @@ class MunskankarnaConfigFlow(ConfigFlow, domain=DOMAIN):
 
             username = user_input.get(CONF_USERNAME) or None
             password = user_input.get(CONF_PASSWORD) or None
+
+            if (username or password) and not _is_https(base_url):
+                # Anonymous reading may use any address; a password may not
+                # travel in the clear.
+                errors[CONF_BASE_URL] = "https_required"
+                return self.async_show_form(
+                    step_id="user",
+                    data_schema=self.add_suggested_values_to_schema(
+                        STEP_USER_SCHEMA, {CONF_BASE_URL: base_url, CONF_USERNAME: username}
+                    ),
+                    errors=errors,
+                )
 
             try:
                 # Hand over Home Assistant's cached SSL context: letting httpx
@@ -164,6 +181,16 @@ class MunskankarnaConfigFlow(ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             base_url = entry.data.get(CONF_BASE_URL) or DEFAULT_BASE_URL
+            if not _is_https(base_url):
+                errors["base"] = "https_required"
+                return self.async_show_form(
+                    step_id="reauth_confirm",
+                    data_schema=STEP_REAUTH_SCHEMA,
+                    description_placeholders={
+                        "username": entry.data.get(CONF_USERNAME) or ""
+                    },
+                    errors=errors,
+                )
             try:
                 await async_validate_credentials(
                     base_url,
