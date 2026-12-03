@@ -8,13 +8,27 @@ from __future__ import annotations
 
 import logging
 
+import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DOMAIN, SERVICE_PUBLISH_MQTT, SERVICE_TRIGGER_SYNC
+from .const import (
+    ALL_KINDS,
+    COLORS,
+    DEFAULT_SEARCH_LIMIT,
+    DOMAIN,
+    MAX_SEARCH_LIMIT,
+    SERVICE_PUBLISH_MQTT,
+    SERVICE_SEARCH_WINES,
+    SERVICE_TRIGGER_SYNC,
+    SORT_ORDERS,
+    SORT_SCORE,
+    VALUE_ORDER,
+)
 from .coordinator import MunskankarnaCoordinator
 from .migrate import async_migrate_entity_ids
 
@@ -27,6 +41,34 @@ PLATFORMS: list[Platform] = [Platform.SENSOR]
 type MunskankarnaConfigEntry = ConfigEntry[MunskankarnaCoordinator]
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+_SCORE = vol.All(vol.Coerce(float), vol.Range(min=0, max=20))
+_PRICE = vol.All(vol.Coerce(float), vol.Range(min=0))
+
+SEARCH_WINES_SCHEMA = vol.Schema(
+    {
+        vol.Optional("config_entry_id"): cv.string,
+        vol.Optional("kinds"): vol.All(cv.ensure_list, [vol.In(ALL_KINDS)]),
+        vol.Optional("colors"): vol.All(cv.ensure_list, [vol.In(COLORS)]),
+        vol.Optional("countries"): vol.All(cv.ensure_list, [cv.string]),
+        vol.Optional("regions"): vol.All(cv.ensure_list, [cv.string]),
+        vol.Optional("producers"): vol.All(cv.ensure_list, [cv.string]),
+        vol.Optional("query"): cv.string,
+        vol.Optional("values"): vol.All(cv.ensure_list, [vol.In(VALUE_ORDER)]),
+        vol.Optional("min_score"): _SCORE,
+        vol.Optional("max_score"): _SCORE,
+        vol.Optional("min_price_sek"): _PRICE,
+        vol.Optional("max_price_sek"): _PRICE,
+        vol.Optional("release_ids"): vol.All(cv.ensure_list, [cv.string]),
+        vol.Optional("released_since"): cv.date,
+        vol.Optional("current_only", default=False): cv.boolean,
+        vol.Optional("sort", default=SORT_SCORE): vol.In(SORT_ORDERS),
+        vol.Optional("limit", default=DEFAULT_SEARCH_LIMIT): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=MAX_SEARCH_LIMIT)
+        ),
+        vol.Optional("include_notes", default=False): cv.boolean,
+    }
+)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -70,7 +112,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: MunskankarnaConfigEntry
     # fired and the domain services outlived the integration, leaving
     # munskankarna.trigger_sync registered but wired to nothing.
     if unloaded and not _loaded_entries(hass, exclude=entry.entry_id):
-        for service in (SERVICE_TRIGGER_SYNC, SERVICE_PUBLISH_MQTT):
+        for service in (SERVICE_TRIGGER_SYNC, SERVICE_PUBLISH_MQTT, SERVICE_SEARCH_WINES):
             if hass.services.has_service(DOMAIN, service):
                 hass.services.async_remove(DOMAIN, service)
     return unloaded
@@ -130,5 +172,54 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 retain=call.data.get("retain", True),
             )
 
+    async def handle_search_wines(call: ServiceCall) -> ServiceResponse:
+        """Search the retained archive and return the matches as response data.
+
+        Reads only what the coordinator already holds: no request reaches
+        Munskänkarna, however often a script calls this.
+        """
+        # Imported lazily for the same reason as the bridge: the search module
+        # reuses the sensor platform's projections, which import this package.
+        from .search import SearchCriteria, search_archive
+
+        coordinator = _search_target(hass, call.data.get("config_entry_id"))
+        return search_archive(
+            coordinator.archive(),
+            SearchCriteria.from_service_data(dict(call.data)),
+            coordinator.category_freshness(),
+        )
+
     hass.services.async_register(DOMAIN, SERVICE_TRIGGER_SYNC, handle_trigger_sync)
     hass.services.async_register(DOMAIN, SERVICE_PUBLISH_MQTT, handle_publish_mqtt)
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SEARCH_WINES,
+        handle_search_wines,
+        schema=SEARCH_WINES_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
+
+
+def _search_target(hass: HomeAssistant, entry_id: str | None) -> MunskankarnaCoordinator:
+    """The one coordinator a search reads.
+
+    Two entries are two different sites, or two accounts on one site; merging
+    their archives would rank one site's wines against another's and blur
+    what "the current release" means. With more than one loaded, the caller
+    names the entry.
+    """
+    entries = _loaded_entries(hass)
+    if entry_id is not None:
+        for entry in entries:
+            if entry.entry_id == entry_id:
+                return entry.runtime_data
+        raise ServiceValidationError(
+            f"No loaded Munskänkarna entry has the id {entry_id}"
+        )
+    if not entries:
+        raise ServiceValidationError("Munskänkarna is not loaded")
+    if len(entries) > 1:
+        raise ServiceValidationError(
+            "More than one Munskänkarna entry is loaded; pass config_entry_id"
+        )
+    return entries[0].runtime_data

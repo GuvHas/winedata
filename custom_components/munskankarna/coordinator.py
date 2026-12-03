@@ -36,6 +36,7 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_TOP_COUNT,
     DOMAIN,
+    KIND_LABELS,
     MAX_HISTORY_COUNT,
     MAX_TOP_COUNT,
     VALUE_FYND,
@@ -95,6 +96,33 @@ def _is_valid_result(result: Any) -> bool:
     return all(isinstance(w, dict) and isinstance(w.get("id"), str) for w in wines)
 
 
+def freshness_storage_key(entry_id: str) -> str:
+    """Where one config entry's per-category check times live under `.storage`.
+
+    Kept apart from the history cache on purpose. The history file is about
+    250 kB and is only rewritten when a release changes; the check times change
+    on every successful poll. Folding them into the history would rewrite the
+    whole archive every six hours to record a few timestamps.
+    """
+    return f"{DOMAIN}.freshness_{entry_id}"
+
+
+def _valid_checked(stored: Any) -> dict[str, str]:
+    """The stored check times, keeping only well-formed ISO timestamps."""
+    if not isinstance(stored, dict):
+        return {}
+    checked: dict[str, str] = {}
+    for kind, value in stored.items():
+        if not isinstance(value, str):
+            continue
+        try:
+            datetime.fromisoformat(value)
+        except ValueError:
+            continue
+        checked[str(kind)] = value
+    return checked
+
+
 def history_storage_key(entry_id: str) -> str:
     """Where one config entry's retained releases live under `.storage`.
 
@@ -129,14 +157,16 @@ def sort_wines(wines: list[WineDict]) -> list[WineDict]:
     The panel judged value in context, so their verdict outranks any ratio we
     could compute after the fact.
     """
-    return sorted(
-        wines,
-        key=lambda w: (
-            -(w.get("score") or -1),
-            _value_rank(w),
-            w.get("price_sek") if w.get("price_sek") is not None else float("inf"),
-            w.get("name") or "",
-        ),
+    return sorted(wines, key=wine_sort_key)
+
+
+def wine_sort_key(wine: WineDict) -> tuple[float, int, float, str]:
+    """The ranking `sort_wines` applies, usable on its own."""
+    return (
+        -(wine.get("score") or -1),
+        _value_rank(wine),
+        wine.get("price_sek") if wine.get("price_sek") is not None else float("inf"),
+        wine.get("name") or "",
     )
 
 
@@ -233,6 +263,19 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
         #: Digest of the payload last handed to the store, so an unchanged
         #: cycle costs no write at all.
         self._persisted: str | None = None
+        #: When each category's *current* release was last read successfully,
+        #: as an ISO timestamp. A category served from cache keeps its old
+        #: time, which is what lets a dashboard say "last checked Tuesday"
+        #: while another category refreshed this morning.
+        self._checked: dict[str, str] = {}
+        self._freshness_store: Store[dict[str, Any]] = Store(
+            hass, STORAGE_VERSION, freshness_storage_key(entry.entry_id)
+        )
+        #: The archive as of the last completed cycle. Set *before* that
+        #: cycle's events are fired, so an automation that reacts to a new
+        #: release and immediately searches finds it — `self.data` is only
+        #: assigned after the update method has returned.
+        self._archive: dict[str, list[ParseResult]] | None = None
         hours = entry.options.get(CONF_SCAN_INTERVAL_HOURS)
         interval = timedelta(hours=hours) if hours else DEFAULT_SCAN_INTERVAL
 
@@ -308,6 +351,7 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
         A cache is an optimisation, never a dependency: anything unreadable or
         the wrong shape is discarded and the cycle simply refetches.
         """
+        await self._async_load_freshness()
         try:
             stored = await self._store.async_load()
         except Exception:  # noqa: BLE001 - a bad cache must never block setup
@@ -363,6 +407,23 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 sum(len(v) for v in restored.values()),
             )
 
+    async def _async_load_freshness(self) -> None:
+        """Restore when each category was last checked. Best effort."""
+        try:
+            stored = await self._freshness_store.async_load()
+        except Exception:  # noqa: BLE001 - a bad cache must never block setup
+            _LOGGER.warning("Could not read the stored check times", exc_info=True)
+            return
+        if isinstance(stored, dict):
+            self._checked = _valid_checked(stored.get("checked"))
+
+    async def _async_save_freshness(self) -> None:
+        """Persist the check times. A few hundred bytes, so written each cycle."""
+        try:
+            await self._freshness_store.async_save({"checked": dict(self._checked)})
+        except Exception:  # noqa: BLE001 - failing to cache is not failing to update
+            _LOGGER.warning("Could not persist the check times", exc_info=True)
+
     async def _async_save_history(self, history: dict[str, list[ParseResult]]) -> bool:
         """Persist the retained releases if they changed; say whether they are on disk.
 
@@ -395,8 +456,9 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
         return True
 
     async def async_remove_storage(self) -> None:
-        """Delete the cache when the config entry is removed."""
+        """Delete the caches when the config entry is removed."""
         await self._store.async_remove()
+        await self._freshness_store.async_remove()
 
     # -- rate-limit cooldown -----------------------------------------------
 
@@ -563,6 +625,9 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
 
         rate_limited = False
+        #: The kinds whose current release was read this cycle, and when.
+        checked_now = datetime.now().astimezone().isoformat(timespec="seconds")
+        refreshed_kinds: list[str] = []
 
         for kind, candidates in wanted.items():
             if rate_limited:
@@ -640,6 +705,7 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 if current_refreshed:
                     # The current release is the newest retained one.
                     releases[kind] = merged[0]
+                    refreshed_kinds.append(kind)
                 elif fetched_any:
                     # Older candidates loaded but this week's page did not. The
                     # newest release we hold is still the best answer, but it is
@@ -680,6 +746,11 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # announce the same week again. A write that fails rolls the record
         # back so the next cycle offers the same wines rather than swallowing
         # them.
+        for kind in refreshed_kinds:
+            self._checked[kind] = checked_now
+        await self._async_save_freshness()
+        self._archive = history
+
         pending = self._announcer.async_collect(history)
         if await self._async_save_history(history):
             self._announcer.async_dispatch(pending)
@@ -739,6 +810,44 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
         pairs.sort(key=lambda pair: _release_sort_key(pair[1]["release"]), reverse=True)
         return pairs
 
+    def archive(self) -> dict[str, list[ParseResult]]:
+        """Every retained release per kind, newest first, for searching.
+
+        Prefers the last completed cycle over `self.data`: the cycle fires its
+        events before `self.data` is assigned, and a digest automation that
+        searches as soon as a release is announced must see that release.
+        Before the first cycle completes, what was restored from disk.
+        """
+        if self._archive is not None:
+            return self._archive
+        if self.data:
+            return self.data.get("history", {})
+        return self._restored_history
+
+    def last_checked(self, kind: str) -> str | None:
+        """When this category's current release was last read successfully."""
+        return self._checked.get(kind)
+
+    def category_freshness(self) -> dict[str, dict[str, Any]]:
+        """Per configured category: when it was checked and what it is showing.
+
+        `stale` is true when the release on display was carried over from an
+        earlier poll because this one could not refresh it.
+        """
+        freshness: dict[str, dict[str, Any]] = {}
+        for kind in self.kinds:
+            current = self.release_for(kind)
+            release = current["release"] if current else None
+            freshness[kind] = {
+                "kind_label": KIND_LABELS.get(kind, kind),
+                "last_checked": self._checked.get(kind),
+                "stale": bool(current.get("stale")) if current else True,
+                "release_id": release["id"] if release else None,
+                "release_date": release.get("date") if release else None,
+                "retained_releases": len(self.archive().get(kind, [])),
+            }
+        return freshness
+
     def fynd_in_history(self) -> dict[str, int]:
         """How many Fynd each kind published across its retained releases."""
         counts: dict[str, int] = {}
@@ -765,6 +874,7 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     "wine_count": result["release"]["wine_count"],
                     # Carried over from an earlier poll rather than refreshed.
                     "stale": bool(result.get("stale")),
+                    "last_checked": self._checked.get(kind),
                     "wines": result["wines"][:cap],
                 }
                 for kind, result in self.data["releases"].items()

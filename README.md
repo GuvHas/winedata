@@ -31,6 +31,7 @@ a bargain is one tap from the Systembolaget page.
 - [Events](#events)
 - [Automations](#automations)
 - [Services](#services)
+- [Searching the archive](#searching-the-archive)
 - [MQTT bridge](#mqtt-bridge-optional)
 - [Release history](#release-history)
 - [How it stays current](#how-it-stays-current)
@@ -49,6 +50,11 @@ a bargain is one tap from the Systembolaget page.
   reconfiguration and the same `entity_id`
 - **Keeps the last few releases per tasting type**, so a dashboard can show
   several weeks at once
+- **Searches every retained wine on demand** with `munskankarna.search_wines`,
+  including the ones no sensor has room to show, without a request to
+  Munskänkarna
+- **Freshness per tasting type**, so a dashboard can tell a category refreshed
+  this morning from one still showing last Tuesday's results
 - Optional MQTT bridge for consumers outside Home Assistant
 - Full UI setup, English and Swedish, diagnostics with credentials redacted
 
@@ -126,13 +132,13 @@ All entities are grouped under one **Munskänkarna** device.
 
 | Entity | State | Key attributes |
 |---|---|---|
-| `sensor.munskankarna_tillfalligt_sortiment` | wines in the release | `wines`, `release_title`, `release_date`, `release_url`, `summary`, `stale` |
+| `sensor.munskankarna_tillfalligt_sortiment` | wines in the release | `wines`, `release_title`, `release_date`, `release_url`, `summary`, `stale`, `last_checked` |
 | `sensor.munskankarna_fast_sortiment` | wines in the release | same |
 | `sensor.munskankarna_hitlista` | wines in the release | same |
 | `sensor.munskankarna_lokalt_och_smaskaligt` | wines in the release | same |
 | `sensor.munskankarna_top_pick` | best wine's name | `score`, `price`, `url`, `article_number`, `producer` |
 | `sensor.munskankarna_fynd` | number of *Fynd* | `wines` |
-| `sensor.munskankarna_latest_release` | ISO date | `releases` |
+| `sensor.munskankarna_latest_release` | ISO date | `releases` — one row per tasting type, with `stale` and `last_checked` |
 | `sensor.munskankarna_wines_tested` | total wines | `warnings` |
 | `sensor.munskankarna_history` | releases retained | `releases` — the whole archive, wines included |
 | `sensor.munskankarna_fynd_history` | *Fynd* across the archive | `per_kind` |
@@ -186,6 +192,13 @@ A sensor exists for every tasting type you have enabled. If its release cannot
 be refreshed on a given poll, it keeps the wines from the last successful one
 and sets `stale: true` rather than blanking — it only reads `unavailable` if it
 has never loaded. The other types are unaffected either way.
+
+`last_checked` is when that tasting type's current release was last read
+successfully, as an ISO timestamp. The types refresh independently, so it can
+read this morning for Tillfälligt sortiment and Tuesday for Hitlistan; a type
+with `stale: true` is showing results from that earlier check. It survives a
+restart. The shipped dashboard renders it as *Hitlista · senast kontrollerad
+tisdag · ⚠️ visar sparade resultat*.
 
 ### Shape of a `wines` entry
 
@@ -374,7 +387,9 @@ are not announced again.
 
 A ready-made automation ships in the repo: **Munskänkarna: notify on a
 bargain**. Filters for bargains-only, minimum score, maximum price, tasting
-types and colours; leave any of them at its default to ignore it.
+types, colours, countries, regions and producers; leave any of them at its
+default to ignore it. It notifies once per wine — for one notification per
+release, use the digest below instead.
 
 [**Import it into Home Assistant**](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FGuvHas%2Fwinedata%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fmunskankarna%2Ffynd_alert.yaml) — or Settings → Automations & scenes
 → Blueprints → Import blueprint, and paste:
@@ -387,6 +402,26 @@ https://github.com/GuvHas/winedata/blob/main/blueprints/automation/munskankarna/
 > Home Assistant cannot auto-install a custom integration's blueprints, so
 > this is imported by URL rather than appearing on its own. The import keeps
 > the source URL, so re-importing the same link updates your copy.
+
+### The release digest blueprint
+
+**Munskänkarna: one digest per release** sends a single notification when a
+release lands — *Tillfälligt sortiment: 3 viner matchade*, followed by the best
+matches with score, price and a ⭐ for each *Fynd*, linking to the release. A
+release with no match sends nothing. Same filters as the bargain blueprint,
+plus how many wines to list.
+
+It searches the release with [`munskankarna.search_wines`](#searching-the-archive),
+so it costs no extra request and sees every wine of the release, not just the
+ones a sensor shows.
+
+[**Import it into Home Assistant**](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FGuvHas%2Fwinedata%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fmunskankarna%2Frelease_digest.yaml), or paste:
+
+```
+https://github.com/GuvHas/winedata/blob/main/blueprints/automation/munskankarna/release_digest.yaml
+```
+
+Use one or the other for the same wines: running both notifies twice.
 
 ### By hand
 
@@ -446,6 +481,82 @@ automation:
 |---|---|
 | `munskankarna.trigger_sync` | Fetch the latest reviews immediately |
 | `munskankarna.publish_mqtt` | Publish the current snapshot to MQTT (`topic`, `retain`) |
+| `munskankarna.search_wines` | Search every retained wine and return the matches — see below |
+
+## Searching the archive
+
+The sensors show a capped, best-first slice of each release, because their
+attributes are recorded on every update. The integration keeps every wine of
+every retained release in `.storage`, and `munskankarna.search_wines` searches
+all of it and hands the result back to the calling script. It reads only what
+is already stored: no request reaches Munskänkarna, however often you call it.
+
+```yaml
+- action: munskankarna.search_wines
+  data:
+    countries: [Italien, Spanien]
+    colors: [red]
+    min_score: 16
+    max_price_sek: 300
+    limit: 10
+  response_variable: wine_matches
+- action: notify.mobile_app_din_telefon
+  data:
+    title: "{{ wine_matches.total }} viner matchade"
+    message: >-
+      {% for w in wine_matches.wines %}{{ w.name }} {{ w.vintage or '' }} —
+      {{ w.score }}/20, {{ w.price | round(0) }} kr ({{ w.kind_label }},
+      {{ w.release_date }})
+      {% endfor %}
+```
+
+A wine ranked 26th in its release is invisible to a sensor showing ten, and is
+found by the search all the same.
+
+| Field | Matches |
+|---|---|
+| `kinds` | tasting types, by slug (`tillfalligt-sortiment`, `hitlistan`, …) |
+| `colors` | `red`, `white`, `rose`, `sparkling`, `fortified`, `dessert`, `other` |
+| `countries` | as Munskänkarna writes them, in Swedish (`Italien`); case-insensitive, exact |
+| `regions` | case-insensitive, anywhere in the region (`rioja` finds *Rioja Alta*) |
+| `producers` | case-insensitive, anywhere in the producer's name |
+| `query` | free text, anywhere in the name, producer or grapes |
+| `values` | value verdicts: `fynd`, `mer-an-prisvart`, `prisvart`, `ej-prisvart` |
+| `min_score`, `max_score` | the 20-point score |
+| `min_price_sek`, `max_price_sek` | price in kronor |
+| `release_ids` | only these releases |
+| `released_since` | releases dated on or after this day |
+| `current_only` | only each tasting type's newest release |
+| `sort` | `score` (default: score, then value verdict, then price), `price`, `price_per_litre`, `newest` |
+| `limit` | rows returned, 1–100, default 10 |
+| `include_notes` | add each wine's tasting note |
+| `config_entry_id` | which entry, when you have more than one |
+
+Every filter left out matches everything. A filter you set excludes wines
+missing that field: `max_price_sek: 300` does not return wines with no price.
+
+The response:
+
+| Key | |
+|---|---|
+| `total` | every match in the archive |
+| `returned` | how many are in `wines` — at most `limit` |
+| `truncated` | `true` when `total` is larger than `returned` |
+| `searched` | how many releases and wines were searched |
+| `criteria` | the filters as applied |
+| `categories` | per tasting type: `kind_label`, `last_checked`, `stale`, `release_id`, `release_date`, `retained_releases` |
+| `wines` | the matches, ranked |
+
+Each row in `wines` carries every field of a [`wines` entry](#shape-of-a-wines-entry)
+plus `rank` (its place in this result), `release_rank` (its place in its own
+release), `id`, `value_label`, `appellation`, `kind`, `kind_label`,
+`release_id`, `release_title`, `release_date`, `release_url`,
+`category_last_checked` and `category_stale`. Every row has its vintage and
+release date, so a script can tell this week's review from one a month old.
+
+The row shape is meant to be built on: fields may be added, and existing ones
+keep their meaning. A future CellarTracker comparison would add its verdict to
+each row rather than change what is already there.
 
 ## MQTT bridge (optional)
 

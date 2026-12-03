@@ -121,6 +121,33 @@ views:
                 name: Testade
             state_color: false
 
+          # Freshness per tasting type. They refresh independently, so one
+          # can be served from an earlier poll while another loaded today.
+          - type: markdown
+            content: >-
+              {% set rows = state_attr('sensor.munskankarna_latest_release',
+              'releases') or [] %}
+
+              {% set days = ['måndag','tisdag','onsdag','torsdag','fredag',
+              'lördag','söndag'] %}
+
+              {% for r in rows %}{% set t = as_local(as_datetime(r.last_checked))
+              if r.last_checked else none %}{% if t is none %}{% set when =
+              'aldrig' %}{% elif t.date() == now().date() %}{% set when = 'i dag '
+              ~ t.strftime('%H:%M') %}{% elif (now().date() - t.date()).days == 1
+              %}{% set when = 'i går' %}{% elif (now().date() - t.date()).days < 7
+              %}{% set when = days[t.weekday()] %}{% else %}{% set when =
+              t.strftime('%Y-%m-%d') %}{% endif %}
+
+              **{{ r.kind_label or r.kind }}** · senast kontrollerad {{ when }}{%
+              if r.stale %} · ⚠️ visar sparade resultat{% endif %}
+
+              {% else %}
+
+              _Ingen provning hämtad ännu._
+
+              {% endfor %}
+
           # The headline pick. `state_color: false` keeps the score readable.
           - type: markdown
             content: >-
@@ -211,6 +238,33 @@ views:
                   action: perform-action
                   perform_action: munskankarna.trigger_sync
                   data: {}
+
+          # Freshness per tasting type. They refresh independently, so one
+          # can be served from an earlier poll while another loaded today.
+          - type: markdown
+            content: >-
+              {% set rows = state_attr('sensor.munskankarna_latest_release',
+              'releases') or [] %}
+
+              {% set days = ['måndag','tisdag','onsdag','torsdag','fredag',
+              'lördag','söndag'] %}
+
+              {% for r in rows %}{% set t = as_local(as_datetime(r.last_checked))
+              if r.last_checked else none %}{% if t is none %}{% set when =
+              'aldrig' %}{% elif t.date() == now().date() %}{% set when = 'i dag '
+              ~ t.strftime('%H:%M') %}{% elif (now().date() - t.date()).days == 1
+              %}{% set when = 'i går' %}{% elif (now().date() - t.date()).days < 7
+              %}{% set when = days[t.weekday()] %}{% else %}{% set when =
+              t.strftime('%Y-%m-%d') %}{% endif %}
+
+              **{{ r.kind_label or r.kind }}** · senast kontrollerad {{ when }}{%
+              if r.stale %} · ⚠️ visar sparade resultat{% endif %}
+
+              {% else %}
+
+              _Ingen provning hämtad ännu._
+
+              {% endfor %}
 
       # One column per tracked tasting type. Each renders the full attribute
       # set, which is what the desktop width affords.
