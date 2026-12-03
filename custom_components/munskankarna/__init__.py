@@ -31,6 +31,7 @@ from .const import (
 )
 from .coordinator import MunskankarnaCoordinator
 from .migrate import async_migrate_entity_ids
+from .search_card import async_register_card
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -72,8 +73,9 @@ SEARCH_WINES_SCHEMA = vol.Schema(
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Set up the domain-level service handlers (registered once)."""
+    """Set up the domain-level service handlers and the bundled search card."""
     _async_register_services(hass)
+    await async_register_card(hass)
     return True
 
 

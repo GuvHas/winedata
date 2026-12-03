@@ -28,6 +28,7 @@ a bargain is one tap from the Systembolaget page.
 - [Configuration](#configuration)
 - [Entities](#entities)
 - [Dashboard examples](#dashboard-examples)
+- [Sök viner — search from the dashboard](#sök-viner--search-from-the-dashboard)
 - [Events](#events)
 - [Automations](#automations)
 - [Services](#services)
@@ -240,12 +241,13 @@ verdict, then price.
 
 ## Dashboard examples
 
-A complete four-view dashboard is in
+A complete five-view dashboard is in
 [`dashboard/munskankarna-lovelace.yaml`](dashboard/munskankarna-lovelace.yaml).
 
 | View | For | Shows |
 |---|---|---|
 | **Veckans viner** | phone | This week's picks, one tap to Systembolaget |
+| **Sök viner** | both | Search the whole retained archive — [see below](#sök-viner--search-from-the-dashboard) |
 | **Alla provningar** | desktop | Full detail per tasting type, current release |
 | **Arkiv** | both | Every retained release, grouped by publication date |
 | **Höjdpunkter** | both | Best wines and every *Fynd* across the whole window |
@@ -268,9 +270,9 @@ entry gets `_2`-suffixed ids.
 
 | | |
 |---|---|
-| Home Assistant | 2024.12+ (for the `sections` view type) |
-| Integration | 1.1.0+ for the **Arkiv** and **Höjdpunkter** views — they read `sensor.munskankarna_history` |
-| HACS frontend cards | **None.** Every card in the active config ships with Home Assistant |
+| Home Assistant | 2026.8.0+ (the integration's minimum) |
+| Integration | 1.3.1+ for **Sök viner**; 1.1.0+ for the **Arkiv** and **Höjdpunkter** views — they read `sensor.munskankarna_history` |
+| HACS frontend cards | **None.** The sensor views use only cards built into Home Assistant; **Sök viner** uses a card the integration serves itself |
 
 Two optional HACS cards (`flex-table-card`, `auto-entities`) are sketched,
 commented out, at the bottom of the file. They improve the archive views and
@@ -365,6 +367,97 @@ tap_action:
 
 > The dashboard's templates are rendered against live entity state in the test
 > suite, so they cannot drift from the attributes they read.
+
+## Sök viner — search from the dashboard
+
+The **Sök viner** view puts `munskankarna.search_wines` on a phone: no
+Developer Tools, no YAML, no filter names to remember. It searches every wine
+in every retained release — including the ones no sensor has room for — and
+never contacts Munskänkarna or starts a sync.
+
+<p align="center"><img src="docs/sok-viner-phone.png" alt="Sök viner on a phone" width="300"></p>
+
+At the top are the text field (**Namn, producent eller druva**), **Sök** and
+**Rensa**. Below them: country, colour, lowest score, highest price, sort order
+and **Bara Fynd**. **Fler filter** holds tasting type, region, other
+countries, a release date and **Bara aktuella släpp**. Enter searches; Rensa
+clears the form and the results. An empty number field means no filter.
+
+### Installing it
+
+The card ships inside the integration, so there is nothing to download
+separately and no dashboard resource to add:
+
+1. Update Munskänkarna to **1.3.1** or newer in HACS and **restart Home
+   Assistant**. On start the integration serves the card at
+   `/munskankarna/munskankarna-search-card.js` and tells the frontend to load
+   it on every page, the companion apps included.
+2. Reload the browser or app once (pull down to refresh in the app).
+3. Either paste the updated
+   [`dashboard/munskankarna-lovelace.yaml`](dashboard/munskankarna-lovelace.yaml)
+   (it has the **Sök viner** view), or add the card to any dashboard yourself:
+   **Edit dashboard → + Add card → Manual**, then
+
+   ```yaml
+   type: custom:munskankarna-search-card
+   ```
+
+   For a full-width page, put it in a view of type **Panel**.
+
+With one Munskänkarna entry nothing else is needed. With several, the card
+shows a **Munskänkarna-post** picker and passes the chosen
+`config_entry_id`; to pin a card to one entry, add
+`config_entry_id: <entry id>` to its config.
+
+If the view shows *Custom element doesn't exist: munskankarna-search-card*, the
+running Home Assistant has not loaded 1.3.1 yet: restart it, then reload the
+page. Only if your setup blocks extra frontend modules, add the file as a
+resource by hand under **Settings → Dashboards → ⋮ → Resources → Add
+resource**: URL `/munskankarna/munskankarna-search-card.js`, type
+**JavaScript module**.
+
+Filters and results live in the browser that searched. Two people searching
+from two phones never see each other's results, and nothing is written to a
+helper entity or the recorder.
+
+### A worked example
+
+*"Show me red wines from Italy or Spain, scoring at least 16/20, for at most
+300 kr."*
+
+1. Tap **Italien** and **Spanien** under *Land*, and **Rött** under *Färg*.
+2. Type `16` in **Lägsta betyg** and `300` in **Högsta pris**.
+3. Press Enter or **Sök**.
+
+The card sends exactly this action call and renders the response:
+
+```yaml
+action: munskankarna.search_wines
+data:
+  countries: [Italien, Spanien]
+  colors: [red]
+  min_score: 16
+  max_price_sek: 300
+  sort: score
+  limit: 10
+```
+
+The answer reads *5 träffar.* (or *Visar 10 av 37 träffar.* when there are more
+than fit; **Visa fler** asks again for up to 100). Each wine shows name and
+vintage, score out of 20, price in kronor and its value verdict, with Fynd
+highlighted; below that producer, region and country, tasting type, release
+date and its place in that release, then **Systembolaget** and
+**Munskänkarna** links when they exist. Anything missing shows as —. A
+tasting type that could not be refreshed is marked *Sparat resultat*, with
+when it was last checked.
+
+The other two searches the view is built for:
+
+- *"Find Nebbiolo in the retained archive, cheapest first"* — type `Nebbiolo`,
+  set **Sortering** to *Billigast först*, Sök.
+- *"Show me only Fynd from the current Tillfälligt sortiment release"* — tick
+  **Bara Fynd**, open **Fler filter**, tap **Tillfälligt sortiment** and tick
+  **Bara aktuella släpp**, Sök.
 
 ## Events
 
@@ -747,9 +840,19 @@ Fixed in 1.0.1 — update the integration.
 
 ```bash
 pip install -r requirements-test.txt
-python -m pytest          # 471 tests
+python -m pytest          # 485 tests
 ruff check custom_components tests
+
+# The Sök viner card, in Chromium
+npm install --no-save playwright@1.63.0 && npx playwright install chromium
+node --test tests/frontend/search-card.test.mjs
 ```
+
+The browser tests answer the card's calls only from
+`tests/fixtures/search_card/scenarios.json`, and `tests/test_search_card.py`
+checks that file against the real action over the websocket. After an
+intentional change to the search response, regenerate it with
+`UPDATE_SEARCH_CARD_FIXTURES=1 python -m pytest tests/test_search_card.py`.
 
 CI runs the suite against the declared minimum, **exactly 2026.8.0** (the job
 asserts the installed `homeassistant` version before testing), and whatever

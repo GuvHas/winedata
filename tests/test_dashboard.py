@@ -203,7 +203,10 @@ async def test_dashboard_entity_ids_all_exist(
 
 
 def test_dashboard_uses_only_builtin_cards_in_active_config(dashboard: dict) -> None:
-    """Nothing in the active config may require a HACS frontend plugin."""
+    """Nothing in the active config may require a HACS frontend plugin.
+
+    The one custom card is the search card the integration serves itself.
+    """
     types: list[str] = []
 
     def walk(node):
@@ -217,7 +220,8 @@ def test_dashboard_uses_only_builtin_cards_in_active_config(dashboard: dict) -> 
                 walk(item)
 
     walk(dashboard)
-    custom = [t for t in types if t.startswith("custom:")]
+    bundled = {"custom:munskankarna-search-card"}
+    custom = [t for t in types if t.startswith("custom:") and t not in bundled]
     assert not custom, f"active config requires custom cards: {custom}"
 
 
