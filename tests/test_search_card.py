@@ -227,9 +227,24 @@ async def test_scenarios_match_the_real_action(
             json.dumps(actual, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
     stored = json.loads(SCENARIOS.read_text(encoding="utf-8"))
-    assert stored == actual, (
-        "scenarios.json is out of date; regenerate with UPDATE_SEARCH_CARD_FIXTURES=1"
-    )
+    assert stored.keys() == actual.keys()
+    for name, scenario in stored.items():
+        got = actual[name]
+        assert scenario["request"] == got["request"], name
+        if "error" in scenario["envelope"]:
+            # Validation messages are worded by Home Assistant core, and the
+            # wording changes between releases ("... @ data['min_score']" in
+            # 2026.8, "... at 'min_score'" in 2026.10). The code is the
+            # contract; the message must still name the field and the limit.
+            want, have = scenario["envelope"]["error"], got["envelope"]["error"]
+            assert have["code"] == want["code"], name
+            assert "value must be at most 20" in have["message"], have
+            assert "min_score" in have["message"], have
+            continue
+        assert scenario["envelope"] == got["envelope"], (
+            f"scenarios.json is out of date for {name}; "
+            "regenerate with UPDATE_SEARCH_CARD_FIXTURES=1"
+        )
 
 
 def _payload(name: str) -> dict[str, Any]:
