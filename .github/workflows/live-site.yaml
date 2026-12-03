@@ -1,0 +1,46 @@
+name: Live site structure check
+
+# Reads the public Vinlocus pages and checks that the parser still finds what
+# it expects. Deliberately not part of pull-request CI: a temporary outage of
+# munskankarna.se must not block development. It runs weekly, on demand, and
+# on a pull request only when that pull request changes this check itself.
+#
+# GitHub disables a scheduled workflow after 60 days without repository
+# activity. That is acceptable here, unlike for the PR checks: re-enable it
+# under Actions when development resumes.
+on:
+  schedule:
+    # Mondays 05:23 UTC: after the weekend, away from the top of the hour.
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/check_live_site.py
+      - .github/workflows/live-site.yaml
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: Vinlocus structure
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: pip install beautifulsoup4 httpx
+      - name: Check the live site
+        # The parser and client depend on nothing from Home Assistant, but the
+        # package's __init__ does, so they are run from a bare copy — the same
+        # approach as the core-only CI job.
+        run: |
+          mkdir -p /tmp/live/custom_components/munskankarna
+          : > /tmp/live/custom_components/__init__.py
+          : > /tmp/live/custom_components/munskankarna/__init__.py
+          cp custom_components/munskankarna/{parser,api,const}.py \
+             /tmp/live/custom_components/munskankarna/
+          cp scripts/check_live_site.py /tmp/live/
+          cd /tmp/live && python check_live_site.py
