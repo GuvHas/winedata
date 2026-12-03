@@ -12,3 +12,6 @@ htmlcov/
 .DS_Store
 .idea/
 .vscode/
+
+# Node (browser tests)
+node_modules/

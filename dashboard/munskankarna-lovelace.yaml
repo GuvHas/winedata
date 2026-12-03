@@ -1,9 +1,11 @@
 # Munskänkarna — Lovelace dashboard
 #
-# Four views over the integration's data, including the retained release
+# Five views over the integration's data, including the retained release
 # archive:
 #
 #   Veckans viner   mobile-first — this week's picks, one tap to Systembolaget
+#   Sök viner       search the whole retained archive by name, producer,
+#                   grape, country, colour, score, price and Fynd
 #   Alla provningar desktop — full detail per tasting type, current release
 #   Arkiv           every retained release, grouped by publication date
 #   Höjdpunkter     the best wines and every Fynd across the whole window
@@ -12,17 +14,23 @@
 # REQUIREMENTS
 # ---------------------------------------------------------------------------
 #
-#   Home Assistant  2024.12 or newer (the `sections` view type)
-#   Integration     Munskänkarna 1.1.0 or newer, for the archive views —
+#   Home Assistant  2026.8.0 or newer (the integration's own minimum)
+#   Integration     Munskänkarna 1.3.1 or newer for the Sök viner view: its
+#                   search card ships inside the integration and is loaded
+#                   automatically. The other views need 1.1.0 or newer —
 #                   they read sensor.munskankarna_history, added in 1.1.0.
 #                   1.1.3 or newer if Home Assistant calls these entities
 #                   unknown: it renames ids left prefixed by a renamed device
 #                   (sensor.virtual_munskankarna_...) back to the ids below,
 #                   and offers the rest under Settings -> Repairs as a
 #                   one-click rename.
-#   HACS frontend   NONE. Every card in the active configuration below is
-#                   built into Home Assistant: markdown, glance, entities,
-#                   heading, button. Nothing to install.
+#   HACS frontend   NONE. The four sensor views use only cards built into
+#                   Home Assistant: markdown, glance, entities, heading,
+#                   button. Sök viner uses custom:munskankarna-search-card,
+#                   which the integration itself serves and registers — there
+#                   is no frontend plugin or dashboard resource to install.
+#                   If the view says "Custom element doesn't exist", restart
+#                   Home Assistant once after updating and reload the page.
 #
 # Two optional HACS cards (flex-table-card, auto-entities) are sketched at the
 # very bottom, commented out. They are genuine upgrades for the archive views,
@@ -207,6 +215,23 @@ views:
               _Inga viner i den här provningen._
 
               {% endif %}
+
+  # =======================================================================
+  # SEARCH — the whole retained archive, from a phone. The card calls
+  # munskankarna.search_wines and renders its response; filters and results
+  # live in each browser, so two people searching never overwrite each other.
+  # Nothing here contacts Munskänkarna or writes to the recorder.
+  #
+  # With more than one Munskänkarna entry loaded the card offers a picker. To
+  # pin it to one entry instead, add `config_entry_id: <entry id>` below.
+  # =======================================================================
+  - title: Sök viner
+    path: sok
+    icon: mdi:magnify
+    type: panel
+    cards:
+      - type: custom:munskankarna-search-card
+        title: Sök viner
 
   # =======================================================================
   # DESKTOP — denser, multi-column, with full detail per wine.

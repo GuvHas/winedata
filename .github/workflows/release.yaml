@@ -105,8 +105,15 @@ jobs:
         run: |
           # --latest and no --draft/--prerelease: HACS skips drafts and
           # pre-releases when deciding which versions to offer.
+          # The CHANGELOG section for this version, if there is one, heads
+          # the notes; GitHub's generated list of merged PRs follows it.
+          awk -v v="$VERSION" '
+            $0 ~ "^## " { if (found) exit; if ($2 == v) { found = 1; next } }
+            found { print }
+          ' CHANGELOG.md > release-notes.md 2>/dev/null || : > release-notes.md
           gh release create "$TAG" \
             --title "Munskänkarna $VERSION" \
+            --notes-file release-notes.md \
             --generate-notes \
             --latest
           echo "Published release $TAG"

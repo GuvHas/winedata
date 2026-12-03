@@ -77,6 +77,24 @@ jobs:
       - run: ruff check custom_components tests
       - run: python -m pytest -q
 
+  search-card:
+    # The Sök viner card in a real browser. Its websocket answers come only
+    # from tests/fixtures/search_card/scenarios.json, which the "tests" jobs
+    # check against the real action.
+    name: Search card (browser)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Install Playwright
+        run: |
+          npm install --no-save --no-package-lock playwright@1.63.0
+          npx playwright install --with-deps chromium
+      - run: node --check custom_components/munskankarna/frontend/munskankarna-search-card.js
+      - run: node --test tests/frontend/search-card.test.mjs
+
   core-only:
     # The parser and HTTP client depend on nothing from Home Assistant, so they
     # can be verified on the Python version current HA requires (3.14) even
