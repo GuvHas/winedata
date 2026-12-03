@@ -623,14 +623,14 @@ Fixed in 1.0.1 — update the integration.
 
 ```bash
 pip install -r requirements-test.txt
-python -m pytest          # 375 tests
+python -m pytest          # 433 tests
 ruff check custom_components tests
 ```
 
 CI runs the suite against the declared minimum (2024.12), the primary target
 (**2026.8**) and whatever Home Assistant ships today, plus a job exercising the
-Home Assistant-independent modules on Python 3.14 — weekly, so a breaking core
-release or an upstream markup change surfaces before users hit it.
+Home Assistant-independent modules on Python 3.14, on every pull request and
+every merge to main. It also runs on demand from the Actions tab.
 
 ### Cutting a release
 

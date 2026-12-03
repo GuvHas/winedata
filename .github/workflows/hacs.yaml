@@ -3,12 +3,11 @@ name: HACS & integration validation
 on:
   push:
     branches: [main]
+  # Every pull request and every merge to main. No schedule: GitHub disables a
+  # scheduled workflow after 60 days without repository activity, and that
+  # disabled the per-PR runs along with it.
   pull_request:
-  schedule:
-    # Weekly, so an upstream markup change at Munskänkarna — or a breaking
-    # Home Assistant release — surfaces here rather than on someone's
-    # dashboard.
-    - cron: "0 6 * * 1"
+  workflow_dispatch:
 
 jobs:
   hacs:
@@ -47,7 +46,7 @@ jobs:
             python: "3.14"
             phacc: "==0.13.355"
           # Whatever Home Assistant ships today, so a breaking core change is
-          # caught by the weekly run instead of by users.
+          # caught by the next pull request instead of by users.
           - label: "latest"
             python: "3.14"
             phacc: ""
