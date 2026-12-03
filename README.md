@@ -108,7 +108,7 @@ The setup dialog asks for:
 |---|---|---|
 | Base URL | no | Defaults to `https://www.munskankarna.se` |
 | Username | no | Member e-mail or number — only for login-gated content |
-| Password | no | Only needed alongside a username |
+| Password | no | Only needed alongside a username. Credentials are only sent to an `https://` base URL |
 
 Leave the credentials blank unless you need member-only content. Setup verifies
 the site can be both *reached* and *parsed*, so a silent layout change fails
@@ -210,7 +210,11 @@ has never loaded. The other types are unaffected either way.
 `last_checked` is when that tasting type's current release was last read
 successfully, as an ISO timestamp. The types refresh independently, so it can
 read this morning for Tillfälligt sortiment and Tuesday for Hitlistan; a type
-with `stale: true` is showing results from that earlier check. It survives a
+with `stale: true` is showing results from that earlier check. If a whole
+poll fails, every type reads `stale: true` in search results and MQTT until the
+next good poll, and `last_checked` keeps the time of the last success. A type
+that drops out of Munskänkarna's index keeps its saved releases, flagged
+stale, rather than disappearing from search. It survives a
 restart. The shipped dashboard renders it as *Hitlista · senast kontrollerad
 tisdag · ⚠️ visar sparade resultat*.
 

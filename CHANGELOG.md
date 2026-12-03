@@ -3,6 +3,54 @@
 The Release workflow publishes the section matching the manifest version as
 the top of that GitHub Release's notes.
 
+## 1.3.2
+
+Fixes from an external review of 1.3.1. Entity ids, config entries and stored
+history are unchanged; nothing to do after updating but restart.
+
+### The archive stays complete, and "current" means current
+
+- A tasting type missing from one poll of Munskänkarna's index no longer
+  disappears from the saved archive and from **Sök viner**. Its releases are
+  kept and marked as saved results until it is listed again.
+- When the site republishes a week under a new release id on the same date,
+  the release just fetched is the current one, for the sensor and for
+  *Endast aktuella*. Before, the old record could win the date tie and stay.
+- When a whole poll fails, search results and MQTT state now say the results
+  are saved (`stale: true`, *visar sparade resultat*) until the next good
+  poll. The last successful check time is kept.
+- A malformed record in the stored archive (a missing wine count, a score
+  stored as text) no longer breaks sensors or every search. Only that release
+  is dropped and fetched again; fields that can be derived are filled in.
+
+### Notifications and rate limits during setup
+
+- A release found while the integration is starting or reloading is
+  announced once the integration is loaded, so the digest's search finds it.
+  Before, the digest's search could fail and the release was not offered
+  again.
+- A rate limit (`Retry-After`) hit during startup is remembered across Home
+  Assistant's setup retries, so a retry does not contact the site early.
+
+### Security
+
+- Member credentials are only sent over HTTPS. Setup and reauthentication
+  refuse a username and password with an `http://` address, the client
+  refuses to log in over one (covering existing entries), and the login is
+  never resent to a plain-HTTP redirect. An existing `http://` entry with
+  credentials stops with an error asking you to add it again with `https://`.
+
+### Smaller fixes
+
+- MQTT discovery sends `default_entity_id` instead of `object_id`, which Home
+  Assistant 2026.4 removed, so discovered sensors get the intended per-entry
+  entity id. `unique_id` is unchanged, so existing MQTT entities keep theirs.
+- **Sök viner**: entries with the same title are told apart in the picker,
+  and the entry list is fetched again after a reconnect or when a search
+  reports several entries, instead of asking you to choose from a hidden
+  picker. A new entry for a site other than the default is titled with its
+  host.
+
 ## 1.3.1
 
 **Requires Home Assistant 2026.8.0 or newer.** 1.3.0 is the last release that

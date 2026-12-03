@@ -73,11 +73,18 @@ async function open(viewport, opts = {}) {
   const page = await context.newPage();
   const calls = [];
   const errors = [];
+  const entryLoads = [];
   page.on("pageerror", (e) => errors.push(e));
   const entries = opts.entries ?? [{ entry_id: "entry1", title: "Munskänkarna", state: "loaded" }];
 
   await page.exposeFunction("__ws", async (msg) => {
-    if (msg.type === "config_entries/get") return { ok: true, result: entries };
+    if (msg.type === "config_entries/get") {
+      entryLoads.push(msg);
+      // opts.entryAnswers: one answer per load, in order; the last repeats.
+      const answers = opts.entryAnswers;
+      if (answers) return answers[Math.min(entryLoads.length, answers.length) - 1];
+      return { ok: true, result: entries };
+    }
     assert.equal(msg.type, "call_service");
     assert.equal(msg.domain, "munskankarna");
     assert.equal(msg.service, "search_wines");
@@ -112,17 +119,22 @@ async function open(viewport, opts = {}) {
   await page.evaluate(() => {
     const card = document.createElement("munskankarna-search-card");
     card.setConfig({});
+    window.__listeners = [];
     card.hass = {
       callWS: async (msg) => {
         const r = await window.__ws(msg);
         if (r.ok) return r.result;
         throw r.error; // the shape home-assistant-js-websocket rejects with
       },
+      // The parts of home-assistant-js-websocket's Connection the card uses.
+      connection: {
+        addEventListener: (type, cb) => window.__listeners.push([type, cb]),
+      },
     };
     document.body.append(card);
   });
   const card = page.locator("munskankarna-search-card");
-  return { context, page, card, calls, errors };
+  return { context, page, card, calls, errors, entryLoads };
 }
 
 const rows = (card) => card.locator("li.wine");
@@ -388,6 +400,86 @@ test("Visa fler keeps the entry the rows came from, even if the picker changed",
   assert.deepEqual(calls.map((c) => [c.config_entry_id, c.limit]), [["entry1", 10], ["entry1", 30]]);
   await context.close();
 });
+
+test("entries sharing a title are told apart in the picker", async () => {
+  const { context, card } = await open(PHONE, {
+    entries: [
+      { entry_id: "01JAAAAAAAAAAAAAAAAAAAAAA1", title: "Munskänkarna", state: "loaded" },
+      { entry_id: "01JBBBBBBBBBBBBBBBBBBBBBB2", title: "Munskänkarna", state: "loaded" },
+      { entry_id: "01JCCCCCCCCCCCCCCCCCCCCCC3", title: "Hemma", state: "loaded" },
+    ],
+  });
+  const picker = card.locator("#entry");
+  await picker.waitFor();
+  assert.deepEqual(await picker.locator("option").allInnerTexts(),
+    ["Munskänkarna (AAAAA1)", "Munskänkarna (BBBBB2)", "Hemma"]);
+  await context.close();
+});
+
+const TWO_ENTRIES = {
+  ok: true,
+  result: [
+    { entry_id: "entry1", title: "Munskänkarna", state: "loaded" },
+    { entry_id: "entry2", title: "Munskänkarna (konto 2)", state: "loaded" },
+  ],
+};
+const LOAD_FAILED = { ok: false, error: { code: "unknown_error", message: "Lost connection" } };
+const SEVERAL_ENTRIES = {
+  code: "service_validation_error",
+  message: "More than one Munskänkarna entry is loaded; pass config_entry_id",
+};
+
+test("a failed entry list is fetched again on reconnect", async () => {
+  const { context, page, card, entryLoads } = await open(PHONE, {
+    entryAnswers: [LOAD_FAILED, TWO_ENTRIES],
+  });
+  await page.waitForFunction(() => window.__listeners.length > 0);
+  assert.equal(entryLoads.length, 1);
+  assert.equal(await card.locator(".entry").isHidden(), true);
+  await page.evaluate(() => {
+    for (const [type, cb] of window.__listeners) if (type === "ready") cb();
+  });
+  await card.locator("#entry").waitFor();
+  assert.equal(entryLoads.length, 2);
+  assert.deepEqual(await card.locator("#entry option").allInnerTexts(),
+    ["Munskänkarna", "Munskänkarna (konto 2)"]);
+  await context.close();
+});
+
+test("a search that reports several entries brings the picker back", async () => {
+  const { context, card, entryLoads, calls } = await open(PHONE, {
+    entryAnswers: [LOAD_FAILED, TWO_ENTRIES],
+    override: (_name, envelope) => (calls.length === 1 ? { error: SEVERAL_ENTRIES } : envelope),
+    expectEntry: undefined,
+  });
+  await card.locator("#query").fill("Nebbiolo");
+  await card.locator("#sort").selectOption("price");
+  await card.locator("#search").click();
+  await settled(card);
+  assert.equal(entryLoads.length, 2, "the entry list was not fetched again");
+  // The message asks the user to choose, and the picker is there to choose with.
+  assert.match(await status(card).innerText(), /Välj vilken post som ska sökas/);
+  assert.equal(await card.locator(".entry").isHidden(), false);
+  await context.close();
+});
+
+test("if the entry list still cannot be read, the error does not point at a hidden picker",
+  async () => {
+    const { context, card, calls } = await open(PHONE, {
+      entryAnswers: [LOAD_FAILED],
+      override: () => ({ error: SEVERAL_ENTRIES }),
+    });
+    await card.locator("#query").fill("Nebbiolo");
+    await card.locator("#sort").selectOption("price");
+    await card.locator("#search").click();
+    await settled(card);
+    assert.equal(calls.length, 1);
+    const text = await status(card).innerText();
+    assert.doesNotMatch(text, /Välj vilken post/);
+    assert.match(text, /config_entry_id/);
+    assert.equal(await card.locator(".entry").isHidden(), true);
+    await context.close();
+  });
 
 test("freshness covers every searched category, not only those with rows", async () => {
   const { context, card } = await open(PHONE);

@@ -80,6 +80,18 @@ STEP_REAUTH_SCHEMA = vol.Schema(
 )
 
 
+def _entry_title(base_url: str) -> str:
+    """The default site keeps the plain name; any other names its host.
+
+    Entries are one per site, so the host tells two apart wherever only the
+    title is shown — the dashboard card's entry picker among them.
+    """
+    if base_url.rstrip("/") == DEFAULT_BASE_URL.rstrip("/"):
+        return DEFAULT_NAME
+    host = urlsplit(base_url).hostname
+    return f"{DEFAULT_NAME} ({host})" if host else DEFAULT_NAME
+
+
 def _is_https(url: str) -> bool:
     return urlsplit(url).scheme.lower() == "https"
 
@@ -149,7 +161,7 @@ class MunskankarnaConfigFlow(ConfigFlow, domain=DOMAIN):
                     info["authenticated"],
                 )
                 return self.async_create_entry(
-                    title=DEFAULT_NAME,
+                    title=_entry_title(base_url),
                     data={
                         CONF_BASE_URL: base_url,
                         CONF_USERNAME: username,

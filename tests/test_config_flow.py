@@ -450,3 +450,19 @@ async def test_an_existing_http_entry_with_credentials_fails_setup_without_a_req
         assert router.calls.call_count == 0
     # A configuration problem, not a transient one: no retry loop.
     assert entry.state is ConfigEntryState.SETUP_ERROR
+
+
+async def test_an_entry_for_another_site_is_titled_by_its_host(
+    hass: HomeAssistant, mock_setup_entry
+) -> None:
+    """Two entries must not both be called just "Munskänkarna"."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    with patch(VALIDATE, new=AsyncMock(return_value={"authenticated": False,
+                                                     "release_count": 3})):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_BASE_URL: "https://test.munskankarna.se/"}
+        )
+        await hass.async_block_till_done()
+    assert result["title"] == "Munskänkarna (test.munskankarna.se)"

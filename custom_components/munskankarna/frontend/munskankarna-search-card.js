@@ -150,10 +150,38 @@ function unwrap(result) {
 }
 
 /** A readable Swedish reason for a failed call. */
+/** After a failed entry-list load, how long set hass waits before retrying. */
+const ENTRY_RETRY_MS = 30000;
+
+const MULTIPLE_ENTRIES_NO_PICKER =
+  "Flera Munskänkarna-poster är laddade, men listan över dem kunde inte hämtas. " +
+  "Ange config_entry_id i kortets konfiguration, eller försök igen.";
+
+/**
+ * The loaded entries as picker options. Every new entry is titled
+ * "Munskänkarna", so a title shared by several entries gets the end of its
+ * entry id appended; otherwise two options would look identical.
+ */
+function entryOptions(entries) {
+  const loaded = (entries || []).filter((e) => e && e.state === "loaded");
+  const titles = loaded.map((e) => e.title || e.entry_id);
+  const count = new Map();
+  for (const t of titles) count.set(t, (count.get(t) || 0) + 1);
+  return loaded.map((e, i) => ({
+    entry_id: e.entry_id,
+    title: count.get(titles[i]) > 1 ? `${titles[i]} (${String(e.entry_id).slice(-6)})` : titles[i],
+  }));
+}
+
+function isMultipleEntries(err) {
+  const message = (err && (err.message || err.error)) || String(err || "");
+  return /more than one munskänkarna entry/i.test(message);
+}
+
 function errorText(err) {
   const message = (err && (err.message || err.error)) || String(err || "");
   const code = err && err.code;
-  if (/more than one munskänkarna entry/i.test(message)) {
+  if (isMultipleEntries(err)) {
     return "Flera Munskänkarna-poster är laddade. Välj vilken post som ska sökas.";
   }
   if (/is not loaded/i.test(message) || /no loaded munskänkarna entry/i.test(message)) {
@@ -293,6 +321,8 @@ class MunskankarnaSearchCard extends HTMLElement {
     this._state = { status: "idle" };
     this._entries = null;   // [{entry_id, title}] when known
     this._entriesRequested = false;
+    this._entriesRetryAt = 0; // after a failed load, when set hass may try again
+    this._connection = null;  // the connection whose "ready" event we follow
     this._built = false;
   }
 
@@ -306,10 +336,12 @@ class MunskankarnaSearchCard extends HTMLElement {
   }
 
   set hass(hass) {
-    const first = !this._hass;
     this._hass = hass;
     if (!this._built) this._build();
-    if (first || !this._entriesRequested) this._loadEntries();
+    this._followReconnects(hass && hass.connection);
+    // Until a load succeeds, retried here, but no more often than every
+    // ENTRY_RETRY_MS: hass is set on every state change in the house.
+    if (!this._entriesRequested && Date.now() >= this._entriesRetryAt) this._loadEntries();
   }
 
   get hass() {
@@ -326,20 +358,35 @@ class MunskankarnaSearchCard extends HTMLElement {
 
   // -- config entries -------------------------------------------------------
 
-  async _loadEntries() {
-    if (!this._hass || this._entriesRequested) return;
+  /** Reload the entry list whenever the websocket reconnects. */
+  _followReconnects(connection) {
+    if (!connection || connection === this._connection) return;
+    if (typeof connection.addEventListener !== "function") return;
+    this._connection = connection;
+    connection.addEventListener("ready", () => {
+      if (this._connection === connection) this._loadEntries(true);
+    });
+  }
+
+  async _loadEntries(force = false) {
+    if (!this._hass || (this._entriesRequested && !force)) return;
     this._entriesRequested = true;
     try {
       const entries = await this._hass.callWS({ type: "config_entries/get", domain: DOMAIN });
-      this._entries = (entries || [])
-        .filter((e) => e.state === "loaded")
-        .map((e) => ({ entry_id: e.entry_id, title: e.title || e.entry_id }));
+      this._entries = entryOptions(entries);
     } catch (_err) {
-      // Not fatal: with one entry the action needs no id, and with several
-      // the action's own error says so.
-      this._entries = null;
+      // Not fatal: with one entry the action needs no id. With several, the
+      // picker is needed, so the load is tried again — on reconnect, when a
+      // search reports several entries, or on a later hass update.
+      this._entriesRequested = false;
+      this._entriesRetryAt = Date.now() + ENTRY_RETRY_MS;
     }
     this._renderEntryPicker();
+  }
+
+  _pickerShown() {
+    const wrap = this._q(".entry");
+    return Boolean(wrap && !wrap.hidden);
   }
 
   _selectedEntry() {
@@ -567,7 +614,16 @@ class MunskankarnaSearchCard extends HTMLElement {
       response = unwrap(result);
     } catch (err) {
       if (seq !== this._seq) return;
-      this._state = { status: "error", error: errorText(err) };
+      let error = errorText(err);
+      if (isMultipleEntries(err)) {
+        // The list this card holds is missing or out of date — another entry
+        // was added, or the first load failed. Fetch it again so the picker
+        // the message points at is actually there.
+        await this._loadEntries(true);
+        if (seq !== this._seq) return;
+        if (!this._pickerShown()) error = MULTIPLE_ENTRIES_NO_PICKER;
+      }
+      this._state = { status: "error", error };
       this._render();
       return;
     }
@@ -803,6 +859,7 @@ function link(href, label) {
 
 MunskankarnaSearchCard.helpers = {
   fmtScore, fmtPrice, countText, emptyText, unwrap, errorText, safeUrl, splitList,
+  entryOptions,
 };
 
 function register() {
