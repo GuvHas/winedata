@@ -161,10 +161,13 @@ variables:
   producers: !input producers
   shown: !input shown
   release: "{{ trigger.event.data }}"
+  # The event names the entry that announced it, so the search reads that
+  # entry's archive even with several sites configured.
   # Only the filters that were set: search_wines treats a set filter as
   # excluding wines that lack the field, which is not what a default means.
   search: >-
     {% set d = {'release_ids': [release.release_id], 'limit': shown | int} %}
+    {% if release.config_entry_id %}{% set d = dict(d, config_entry_id=release.config_entry_id) %}{% endif %}
     {% if bargains_only %}{% set d = dict(d, values=['fynd']) %}{% endif %}
     {% if min_score > 0 %}{% set d = dict(d, min_score=min_score) %}{% endif %}
     {% if max_price > 0 %}{% set d = dict(d, max_price_sek=max_price) %}{% endif %}

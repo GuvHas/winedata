@@ -259,7 +259,7 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._restored_history: dict[str, list[ParseResult]] = {}
         #: Remembers what has already gone out on the bus, so polling every
         #: six hours does not re-announce the same week all week.
-        self._announcer = Announcer(hass)
+        self._announcer = Announcer(hass, entry.entry_id)
         #: Digest of the payload last handed to the store, so an unchanged
         #: cycle costs no write at all.
         self._persisted: str | None = None

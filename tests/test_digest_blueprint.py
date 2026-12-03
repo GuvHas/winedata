@@ -223,3 +223,28 @@ async def test_bargains_only_narrows_the_digest(hass: HomeAssistant) -> None:
 
     (digest,) = sent
     assert digest["message"] == "Rioja 2020 — 16.0/20, 199 kr ⭐"
+
+
+async def test_the_digest_works_with_two_entries_loaded(hass: HomeAssistant) -> None:
+    """The event names its entry, so the search is not ambiguous."""
+    other = create_entry(hass, data={"base_url": "https://example.invalid"},
+                         options={CONF_KINDS: [KIND_HITLISTAN]})
+    with (
+        patch.object(MunskankarnaCoordinator, "_async_fetch_index",
+                     new=AsyncMock(return_value=[RELEASES[HITLISTA]])),
+        patch.object(MunskankarnaCoordinator, "_async_fetch_release", new=_fake_fetch),
+    ):
+        assert await hass.config_entries.async_setup(other.entry_id)
+        await hass.async_block_till_done()
+
+    sent = _capture(hass)
+    config = _automation(
+        DIGEST, {"notify_action": "notify.capture", "min_score": 0}, "digest"
+    )
+    assert await async_setup_component(hass, "automation", {"automation": [config]})
+    await hass.async_block_till_done()
+
+    await _publish_a_new_release(hass)
+
+    (digest,) = sent
+    assert digest["title"] == "Tillfälligt sortiment: 6 viner matchade"

@@ -67,8 +67,12 @@ def _remember(record: dict[str, None], key: str, cap: int) -> None:
 class Announcer:
     """Remembers what has been announced so nothing is announced twice."""
 
-    def __init__(self, hass: HomeAssistant) -> None:
+    def __init__(self, hass: HomeAssistant, entry_id: str | None = None) -> None:
         self._hass = hass
+        #: Carried on every event, so an automation that acts on one can ask
+        #: the same entry for more — `search_wines` needs it to tell two
+        #: configured sites apart.
+        self._entry_id = entry_id
         self._releases: dict[str, None] = {}
         self._wines: dict[str, None] = {}
         #: The newest release date recorded, per kind. Anything older is
@@ -239,6 +243,7 @@ class Announcer:
         return (
             EVENT_RELEASE_PUBLISHED,
             {
+                "config_entry_id": self._entry_id,
                 "kind": kind,
                 "kind_label": release.get("kind_label"),
                 "release_id": release["id"],
@@ -257,6 +262,7 @@ class Announcer:
         return (
             EVENT_WINE_RELEASED,
             {
+                "config_entry_id": self._entry_id,
                 "kind": kind,
                 "kind_label": release.get("kind_label"),
                 "release_id": release["id"],

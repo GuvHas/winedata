@@ -361,8 +361,8 @@ quiet hours, so these are the primitive your automations route.
 
 | Event | Fires | Data |
 |---|---|---|
-| `munskankarna_wine_released` | once per newly reviewed wine | `kind`, `kind_label`, `release_id`, `release_date`, plus every field of a `wines` entry |
-| `munskankarna_release_published` | once per new release | `kind`, `kind_label`, `release_id`, `title`, `date`, `url`, `wine_count` |
+| `munskankarna_wine_released` | once per newly reviewed wine | `config_entry_id`, `kind`, `kind_label`, `release_id`, `release_date`, plus every field of a `wines` entry |
+| `munskankarna_release_published` | once per new release | `config_entry_id`, `kind`, `kind_label`, `release_id`, `title`, `date`, `url`, `wine_count` |
 
 Each wine is announced once, ever. Within a release they arrive best-first, so
 an automation acting on the first event gets the best wine.
