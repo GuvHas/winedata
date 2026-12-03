@@ -42,6 +42,7 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from types import TracebackType
 from typing import Any, Final, Self
+from urllib.parse import urlsplit
 
 import httpx
 from bs4 import BeautifulSoup
@@ -87,6 +88,9 @@ _MEMBER_CHROME_SELECTORS: Final[tuple[str, ...]] = (
 #: Politeness delay between consecutive requests, in seconds.
 _REQUEST_SPACING: Final = 0.75
 
+#: Redirects a login POST may take before it is abandoned; httpx's own default.
+_MAX_LOGIN_REDIRECTS: Final = 20
+
 #: Attempts per request, including the first. Server errors are usually
 #: transient and a poll runs only every few hours, so one retry is worth it;
 #: more would just prolong an outage.
@@ -128,6 +132,15 @@ class CannotConnect(MunskankarnaError):
 
 class InvalidAuth(MunskankarnaError):
     """The supplied member credentials were rejected."""
+
+
+class InsecureTransport(MunskankarnaError):
+    """Member credentials would leave over something other than HTTPS.
+
+    Raised before a request is made. A configuration problem rather than a
+    connection one: retrying cannot fix it, and the user has to change the
+    address to https://.
+    """
 
 
 class RateLimited(MunskankarnaError):
@@ -286,6 +299,16 @@ class MunskankarnaClient:
             return True
         if self._client is None:
             raise RuntimeError("MunskankarnaClient must be used as an async context manager")
+        # Enforced here, not only in the config flow, so an entry saved before
+        # the flow checked is covered too. Checked before the login page is
+        # even fetched: the POST target is built from this base URL, so a site
+        # that redirects http to https would still receive the password in
+        # the clear on the first hop.
+        if not self.credentials_secure:
+            raise InsecureTransport(
+                "Member credentials are only sent over https://; "
+                f"{self._base_url} is not an HTTPS address"
+            )
 
         page = await self.fetch_text("/")
         token, ufprt = self._extract_login_tokens(page)
@@ -306,7 +329,11 @@ class MunskankarnaClient:
                     "Username": (None, self._username or ""),
                     "Password": (None, self._password or ""),
                 },
+                # Followed by hand below: a 307 or 308 resends the body, and
+                # must not carry the password to a plain-HTTP location.
+                follow_redirects=False,
             )
+            response = await self._follow_login_redirects(response)
         except httpx.HTTPError as err:
             raise CannotConnect(f"Login request failed: {err}") from err
 
@@ -316,6 +343,28 @@ class MunskankarnaClient:
 
         _LOGGER.debug("Munskänkarna member session established")
         return True
+
+    async def _follow_login_redirects(self, response: httpx.Response) -> httpx.Response:
+        """Follow the login POST's redirects, refusing to resend it off HTTPS."""
+        if self._client is None:  # pragma: no cover - checked by the caller
+            raise RuntimeError("MunskankarnaClient must be used as an async context manager")
+        for _ in range(_MAX_LOGIN_REDIRECTS):
+            request = response.next_request
+            if request is None:
+                return response
+            # 301-303 turn the POST into a bodyless GET; 307 and 308 resend it.
+            if request.method != "GET" and request.url.scheme != "https":
+                raise InsecureTransport(
+                    "The login was redirected to a plain-HTTP address; "
+                    "not resending the credentials"
+                )
+            response = await self._client.send(request, follow_redirects=False)
+        raise CannotConnect("The login redirected too many times")
+
+    @property
+    def credentials_secure(self) -> bool:
+        """Whether configured credentials may be sent to the base URL."""
+        return urlsplit(self._base_url).scheme == "https"
 
     @staticmethod
     def _extract_login_tokens(html: str) -> tuple[str | None, str | None]:

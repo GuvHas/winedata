@@ -88,7 +88,8 @@ def build_state_payload(
         "summary": release["summary"],
         # A consumer outside Home Assistant needs the same staleness signal the
         # sensor gets: this may be an earlier poll's wines, republished.
-        "stale": bool(result.get("stale")),
+        # The latest poll failing outright counts too.
+        "stale": coordinator.is_stale(kind),
         "generated_at": coordinator.data["last_success"] if coordinator.data else None,
         "wines": [wine_summary(wine) for wine in result["wines"][:cap]],
     }
@@ -117,9 +118,11 @@ def build_discovery_config(
     return {
         "name": KIND_LABELS.get(kind, kind),
         "unique_id": f"{DOMAIN}_{entry_id}_{kind}",
-        # Per entry as well: a shared object_id makes two discovered entities
-        # contend for one entity_id, and the loser is silently suffixed.
-        "object_id": f"{DOMAIN}_{kind.replace('-', '_')}_{entry_id}",
+        # Per entry as well: a shared id makes two discovered entities contend
+        # for one entity_id, and the loser is silently suffixed. The full
+        # `sensor.` form, as Home Assistant 2026.4 replaced `object_id` with
+        # it and now ignores `object_id` in discovery payloads.
+        "default_entity_id": f"sensor.{DOMAIN}_{kind.replace('-', '_')}_{entry_id.lower()}",
         "state_topic": state_topic,
         "value_template": "{{ value_json.state }}",
         "json_attributes_topic": state_topic,

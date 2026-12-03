@@ -22,7 +22,8 @@
     "error": {
       "cannot_connect": "Failed to connect to Munskänkarna, or the page layout was not recognised.",
       "invalid_auth": "Invalid username or password.",
-      "unknown": "Unexpected error."
+      "unknown": "Unexpected error.",
+      "https_required": "Your username and password are only sent to an https:// address. Use an https:// base URL, or leave the username and password empty. An existing entry with an http:// address has to be removed and added again."
     },
     "abort": {
       "already_configured": "Munskänkarna is already configured.",

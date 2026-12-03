@@ -22,7 +22,8 @@
     "error": {
       "cannot_connect": "Kunde inte ansluta till Munskänkarna, eller så känns sidans layout inte igen.",
       "invalid_auth": "Felaktigt användarnamn eller lösenord.",
-      "unknown": "Oväntat fel."
+      "unknown": "Oväntat fel.",
+      "https_required": "Användarnamn och lösenord skickas bara till en https://-adress. Ange en https://-adress, eller lämna användarnamn och lösenord tomma. En befintlig post med en http://-adress måste tas bort och läggas till igen."
     },
     "abort": {
       "already_configured": "Munskänkarna är redan konfigurerad.",

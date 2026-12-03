@@ -256,7 +256,7 @@ async def test_two_entries_get_distinct_discovery_and_state_topics(
         assert first.entry.entry_id in topic, f"{topic} carries no entry identity"
 
 
-async def test_discovery_unique_id_and_object_id_are_per_entry(
+async def test_discovery_unique_id_and_default_entity_id_are_per_entry(
     hass: HomeAssistant,
 ) -> None:
     """The retained config's own identifiers must not collide either."""
@@ -267,9 +267,28 @@ async def test_discovery_unique_id_and_object_id_are_per_entry(
     config_b = build_discovery_config(second, KIND_TILLFALLIGT, DEFAULT_MQTT_TOPIC)
 
     assert config_a["unique_id"] != config_b["unique_id"]
-    assert config_a["object_id"] != config_b["object_id"], (
-        "a shared object_id makes the two entities fight over one entity_id"
+    assert config_a["default_entity_id"] != config_b["default_entity_id"], (
+        "a shared default_entity_id makes the two entities fight over one entity_id"
     )
+    # Home Assistant 2026.4 dropped `object_id` and ignores it in discovery.
+    assert "object_id" not in config_a
+    assert config_a["default_entity_id"] == (
+        f"sensor.munskankarna_tillfalligt_sortiment_{first.entry.entry_id.lower()}"
+    )
+    # The unique_id is what binds the entity; it must not change.
+    assert config_a["unique_id"] == f"munskankarna_{first.entry.entry_id}_{KIND_TILLFALLIGT}"
+
+
+async def test_the_discovered_entity_takes_the_intended_entity_id(
+    hass: HomeAssistant,
+) -> None:
+    """Checked against the MQTT integration's own discovery schema."""
+    from homeassistant.components.mqtt.sensor import DISCOVERY_SCHEMA
+
+    coordinator = await _loaded_coordinator(hass)
+    config = build_discovery_config(coordinator, KIND_TILLFALLIGT, DEFAULT_MQTT_TOPIC)
+    validated = DISCOVERY_SCHEMA(dict(config))
+    assert validated["default_entity_id"] == config["default_entity_id"]
 
 
 async def test_a_carried_over_release_is_flagged_stale_in_the_payload(

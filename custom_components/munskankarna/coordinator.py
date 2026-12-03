@@ -16,12 +16,18 @@ from typing import Any, Final, TypedDict
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryError
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util.ssl import get_default_context
 
-from .api import InvalidAuth, MunskankarnaClient, MunskankarnaError, RateLimited
+from .api import (
+    InsecureTransport,
+    InvalidAuth,
+    MunskankarnaClient,
+    MunskankarnaError,
+    RateLimited,
+)
 from .const import (
     CONF_BASE_URL,
     CONF_HISTORY_COUNT,
@@ -61,6 +67,9 @@ _MAX_COOLDOWN: Final = 6 * 3600.0
 #: Schema version of the on-disk history cache.
 STORAGE_VERSION: Final = 1
 
+#: Where the per-entry rate-limit deadlines live in `hass.data`.
+_COOLDOWNS: Final = f"{DOMAIN}_cooldowns"
+
 
 def _fingerprint(payload: dict[str, Any]) -> str:
     """A stable digest of exactly what would be written.
@@ -73,27 +82,81 @@ def _fingerprint(payload: dict[str, Any]) -> str:
     return hashlib.blake2b(encoded, digest_size=16).hexdigest()
 
 
-def _is_valid_result(result: Any) -> bool:
-    """Whether a cached release has the shape the rest of the code indexes into.
+#: Wine fields a consumer compares, sorts or does arithmetic on. Anything
+#: else here must be a number or absent.
+_WINE_NUMBERS: Final = (
+    "score", "price_sek", "price_per_litre", "volume_ml", "alcohol_percent", "vintage",
+)
+#: Wine fields a consumer folds, sanitises or prints as text.
+_WINE_TEXT: Final = (
+    "name", "full_name", "producer", "importer", "color", "color_label", "country",
+    "region", "appellation", "score_label", "band", "value_rating", "value_label",
+    "tasting_note", "review_url", "article_number", "product_url", "release_id",
+)
+_RELEASE_TEXT: Final = ("kind", "kind_label", "summary")
 
-    Only what is read by key is checked: the release's id, title and url,
-    a date that is a string or absent, and a list of wines that each carry an
-    id. Everything else is read with `.get` and tolerates being missing. A
-    record that fails is dropped, and the cycle refetches it like any release
-    it has not seen.
+
+def _is_number(value: Any) -> bool:
+    return value is None or (isinstance(value, int | float) and not isinstance(value, bool))
+
+
+def _is_text(value: Any) -> bool:
+    return value is None or isinstance(value, str)
+
+
+def _is_valid_wine(wine: Any) -> bool:
+    if not isinstance(wine, dict) or not isinstance(wine.get("id"), str):
+        return False
+    if not all(_is_number(wine.get(key)) for key in _WINE_NUMBERS):
+        return False
+    if not all(_is_text(wine.get(key)) for key in _WINE_TEXT):
+        return False
+    grapes = wine.get("grapes")
+    return grapes is None or (
+        isinstance(grapes, list) and all(isinstance(g, str) for g in grapes)
+    )
+
+
+def _normalized_result(result: Any) -> ParseResult | None:
+    """A cached release in the shape every consumer reads, or None to refetch it.
+
+    Checked against what the sensors, the search and the MQTT bridge actually
+    do with each field, not only what is read by key: a score stored as text
+    passes a key lookup and then fails the first comparison, which used to take
+    every search of an otherwise sound archive down with it.
+
+    What can be derived is filled in rather than refetched — an absent summary
+    is None, an absent wine count is the length of the wine list. Anything of
+    the wrong type drops the whole release, alone; the next cycle fetches it
+    again like any release it has not seen.
     """
     if not isinstance(result, dict):
-        return False
+        return None
     release, wines = result.get("release"), result.get("wines")
     if not isinstance(release, dict) or not isinstance(wines, list):
-        return False
+        return None
     if not isinstance(release.get("id"), str) or not release["id"]:
-        return False
+        return None
     if not isinstance(release.get("title"), str) or not isinstance(release.get("url"), str):
-        return False
-    if release.get("date") is not None and not isinstance(release["date"], str):
-        return False
-    return all(isinstance(w, dict) and isinstance(w.get("id"), str) for w in wines)
+        return None
+    if not _is_text(release.get("date")):
+        return None
+    if not all(_is_text(release.get(key)) for key in _RELEASE_TEXT):
+        return None
+    wine_count = release.get("wine_count", len(wines))
+    if not isinstance(wine_count, int) or isinstance(wine_count, bool) or wine_count < 0:
+        return None
+    if not all(_is_valid_wine(w) for w in wines):
+        return None
+    return {
+        **result,
+        "release": {
+            **release,
+            "date": release.get("date"),
+            "summary": release.get("summary"),
+            "wine_count": wine_count,
+        },
+    }  # type: ignore[return-value]
 
 
 def freshness_storage_key(entry_id: str) -> str:
@@ -188,7 +251,10 @@ def newest_per_kind(releases: list[ReleaseDict], kinds: list[str]) -> dict[str, 
 
 
 def merge_history(
-    existing: list[ParseResult], incoming: list[ParseResult], limit: int
+    existing: list[ParseResult],
+    incoming: list[ParseResult],
+    limit: int,
+    current_id: str | None = None,
 ) -> list[ParseResult]:
     """Fold this cycle's results into the retained ones, newest first.
 
@@ -199,14 +265,23 @@ def merge_history(
     limit is floored at one — however the option is set, losing the current
     release is never an acceptable outcome.
 
+    `current_id` is the release this cycle fetched as the category's current
+    one. It goes first and survives the limit whatever its date says: the
+    site can republish a week under a new id on the same date, and a date tie
+    used to keep the superseded record at the head of the archive — which is
+    what the current sensor and a `current_only` search both read.
+
     Returns a new list; the caller's snapshot is shared and must not be mutated.
     """
     by_id: dict[str, ParseResult] = {r["release"]["id"]: r for r in existing}
     by_id.update({r["release"]["id"]: r for r in incoming})
+    current = by_id.pop(current_id, None) if current_id else None
 
     ordered = sorted(
         by_id.values(), key=lambda r: _release_sort_key(r["release"]), reverse=True
     )
+    if current is not None:
+        ordered.insert(0, current)
     return ordered[: max(1, limit)]
 
 
@@ -245,10 +320,11 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self.entry = entry
         #: The client for the in-flight update cycle, if any.
         self._api: MunskankarnaClient | None = None
-        #: Monotonic deadline before which no request may be made, set from a
-        #: 429's Retry-After. Monotonic rather than wall clock so a system
-        #: clock change cannot extend or cancel it.
-        self._rate_limited_until: float = 0.0
+        #: Monotonic deadlines before which no request may be made, set from a
+        #: 429's Retry-After, keyed by entry id. Held on `hass` rather than on
+        #: this object: a 429 on the first refresh fails setup, and Home
+        #: Assistant's retry builds a new coordinator, which must still know.
+        self._cooldowns: dict[str, float] = hass.data.setdefault(_COOLDOWNS, {})
         #: The retained releases, persisted outside the recorder. `.storage` is
         #: a document cache: no recorder rows, no websocket traffic, and a
         #: restart does not re-read a dozen unchanged release pages.
@@ -276,6 +352,15 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
         #: release and immediately searches finds it — `self.data` is only
         #: assigned after the update method has returned.
         self._archive: dict[str, list[ParseResult]] | None = None
+        #: The releases on display as of the last completed cycle, set with
+        #: `_archive` for the same reason.
+        self._current: dict[str, ParseResult] | None = None
+        #: Whether the latest poll failed outright. Everything still on show
+        #: is then an earlier poll's, whatever its own per-release flag says.
+        self._last_poll_failed = False
+        #: Whether announcements wait until the entry is loaded. See
+        #: `hold_announcements`.
+        self._holding = False
         hours = entry.options.get(CONF_SCAN_INTERVAL_HOURS)
         interval = timedelta(hours=hours) if hours else DEFAULT_SCAN_INTERVAL
 
@@ -382,7 +467,7 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if not isinstance(releases, list):
                 discarded += 1
                 continue
-            valid = [r for r in releases if _is_valid_result(r)]
+            valid = [n for r in releases if (n := _normalized_result(r)) is not None]
             discarded += len(releases) - len(valid)
             if valid:
                 restored[str(kind)] = valid
@@ -457,10 +542,24 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     async def async_remove_storage(self) -> None:
         """Delete the caches when the config entry is removed."""
+        self._cooldowns.pop(self.entry.entry_id, None)
         await self._store.async_remove()
         await self._freshness_store.async_remove()
 
     # -- rate-limit cooldown -----------------------------------------------
+
+    @property
+    def _rate_limited_until(self) -> float:
+        """Monotonic deadline before which no request may be made.
+
+        Monotonic rather than wall clock so a system clock change cannot
+        extend or cancel it.
+        """
+        return self._cooldowns.get(self.entry.entry_id, 0.0)
+
+    @_rate_limited_until.setter
+    def _rate_limited_until(self, deadline: float) -> None:
+        self._cooldowns[self.entry.entry_id] = deadline
 
     @property
     def cooldown_remaining(self) -> float:
@@ -513,6 +612,16 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         One client and one login serve the whole cycle.
         """
+        try:
+            return await self._async_poll()
+        except Exception:
+            # Recorded here rather than read from `last_update_success`, which
+            # only changes after this returns — too late for a search that a
+            # release event triggers mid-cycle.
+            self._last_poll_failed = True
+            raise
+
+    async def _async_poll(self) -> CoordinatorData:
         # Checked before a client is built, so a cooldown costs no connection,
         # no SSL setup and above all no login POST. This is enforced for a
         # manual refresh exactly as for a scheduled one: pressing the button
@@ -536,6 +645,13 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 self._begin_cooldown(err.retry_after)
                 raise UpdateFailed(
                     f"Rate limited by Munskänkarna: {err}. Consider a longer update interval."
+                ) from err
+            except InsecureTransport as err:
+                # Not retried and not a reauth: new credentials would go the
+                # same way. Only a different address fixes it.
+                raise ConfigEntryError(
+                    "Member credentials need an https:// address; remove this entry "
+                    "and add Munskänkarna again with an https:// base URL"
                 ) from err
             except InvalidAuth as err:
                 raise ConfigEntryAuthFailed(
@@ -698,7 +814,10 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     current_refreshed = True
 
             merged = merge_history(
-                previous_history.get(kind, []), collected, self.history_count
+                previous_history.get(kind, []),
+                collected,
+                self.history_count,
+                current_id=candidates[0]["id"] if current_refreshed else None,
             )
             if merged:
                 history[kind] = merged
@@ -721,11 +840,15 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
             )
 
         # At least one kind refreshed. Any kind that did not — a fetch error, an
-        # unrecognised page, or one the rate-limit `break` never reached — keeps
-        # its previous result. Without this the returned snapshot replaces the
-        # coordinator's entire data, so a partial failure silently discarded the
-        # failed kind's wines and took its sensor offline.
-        for kind in wanted:
+        # unrecognised page, one the rate-limit `break` never reached, or one
+        # the index stopped listing altogether — keeps its previous result.
+        # Without this the returned snapshot replaces the coordinator's entire
+        # data, so a partial failure silently discarded the failed kind's wines
+        # and took its sensor offline. Every *configured* kind, not only the
+        # ones this index listed: a category missing from one index would
+        # otherwise vanish from the saved archive, and older releases may no
+        # longer be recoverable from the site.
+        for kind in self.kinds:
             if kind in releases:
                 continue
             if kind not in history and (carried_history := previous_history.get(kind)):
@@ -750,12 +873,17 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._checked[kind] = checked_now
         await self._async_save_freshness()
         self._archive = history
+        self._current = releases
+        # Before the events go out, so a search triggered by one does not
+        # report this cycle's wines as saved because the last one failed.
+        self._last_poll_failed = False
 
-        pending = self._announcer.async_collect(history)
-        if await self._async_save_history(history):
-            self._announcer.async_dispatch(pending)
+        if self._holding:
+            # Saved without recording anything as announced: if setup fails
+            # from here, the next attempt still finds these releases new.
+            await self._async_save_history(history)
         else:
-            self._announcer.async_rollback(pending)
+            await self._async_record_and_announce(history)
 
         return CoordinatorData(
             releases=releases,
@@ -763,6 +891,36 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
             warnings=warnings,
             last_success=datetime.now().astimezone().isoformat(timespec="seconds"),
         )
+
+    async def _async_record_and_announce(
+        self, history: dict[str, list[ParseResult]]
+    ) -> None:
+        """Record what is new, persist the record, then fire the events."""
+        pending = self._announcer.async_collect(history)
+        if await self._async_save_history(history):
+            self._announcer.async_dispatch(pending)
+        else:
+            self._announcer.async_rollback(pending)
+
+    def hold_announcements(self) -> None:
+        """Keep new releases unannounced until `async_start_announcing`.
+
+        Used for the first refresh of a config entry's setup. A release found
+        then would be announced before the entry is loaded, and a digest that
+        searches on the event — through `search_wines`, which only reads loaded
+        entries — failed in that window. Nothing is marked announced while
+        held, so the release is not lost to a failed search: it is announced
+        once the entry can answer, or, if setup fails, by the next attempt.
+        """
+        self._holding = True
+
+    async def async_start_announcing(self) -> None:
+        """Announce what the held cycle found, now that it is searchable."""
+        if not self._holding:
+            return
+        self._holding = False
+        if self._archive is not None:
+            await self._async_record_and_announce(self._archive)
 
     # -- projections used by sensors and the MQTT bridge -------------------
 
@@ -828,20 +986,37 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """When this category's current release was last read successfully."""
         return self._checked.get(kind)
 
+    def is_stale(self, kind: str) -> bool:
+        """Whether what this category shows is an earlier poll's.
+
+        True when the latest poll failed outright, as well as when it ran but
+        could not refresh this category. Nothing loaded at all is stale too.
+        """
+        current = self._displayed().get(kind)
+        return current is None or self._last_poll_failed or bool(current.get("stale"))
+
+    def _displayed(self) -> dict[str, ParseResult]:
+        """The releases on display, as of the last completed cycle."""
+        if self._current is not None:
+            return self._current
+        return self.data["releases"] if self.data else {}
+
     def category_freshness(self) -> dict[str, dict[str, Any]]:
         """Per configured category: when it was checked and what it is showing.
 
         `stale` is true when the release on display was carried over from an
-        earlier poll because this one could not refresh it.
+        earlier poll — because this one could not refresh it, or because the
+        latest poll failed altogether. `last_checked` stays the time of the
+        last successful check either way.
         """
         freshness: dict[str, dict[str, Any]] = {}
         for kind in self.kinds:
-            current = self.release_for(kind)
+            current = self._displayed().get(kind)
             release = current["release"] if current else None
             freshness[kind] = {
                 "kind_label": KIND_LABELS.get(kind, kind),
                 "last_checked": self._checked.get(kind),
-                "stale": bool(current.get("stale")) if current else True,
+                "stale": self.is_stale(kind),
                 "release_id": release["id"] if release else None,
                 "release_date": release.get("date") if release else None,
                 "retained_releases": len(self.archive().get(kind, [])),
@@ -873,7 +1048,7 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     "url": result["release"]["url"],
                     "wine_count": result["release"]["wine_count"],
                     # Carried over from an earlier poll rather than refreshed.
-                    "stale": bool(result.get("stale")),
+                    "stale": self.is_stale(kind),
                     "last_checked": self._checked.get(kind),
                     "wines": result["wines"][:cap],
                 }
