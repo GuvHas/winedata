@@ -118,9 +118,11 @@ def build_discovery_config(
     return {
         "name": KIND_LABELS.get(kind, kind),
         "unique_id": f"{DOMAIN}_{entry_id}_{kind}",
-        # Per entry as well: a shared object_id makes two discovered entities
-        # contend for one entity_id, and the loser is silently suffixed.
-        "object_id": f"{DOMAIN}_{kind.replace('-', '_')}_{entry_id}",
+        # Per entry as well: a shared id makes two discovered entities contend
+        # for one entity_id, and the loser is silently suffixed. The full
+        # `sensor.` form, as Home Assistant 2026.4 replaced `object_id` with
+        # it and now ignores `object_id` in discovery payloads.
+        "default_entity_id": f"sensor.{DOMAIN}_{kind.replace('-', '_')}_{entry_id.lower()}",
         "state_topic": state_topic,
         "value_template": "{{ value_json.state }}",
         "json_attributes_topic": state_topic,
