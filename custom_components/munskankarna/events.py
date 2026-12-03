@@ -11,7 +11,9 @@ per kind from the index, and an upgrade restores them from `.storage`; firing
 for those would notify dozens of times for wines published weeks ago. Two
 rules keep that from happening, and the second is what makes it robust:
 
-* the first cycle with no record to compare against seeds silently;
+* the first cycle that loads a category seeds it silently. Per category,
+  because a category enabled later, or one that failed on the first cycle and
+  recovered, has its own back catalogue that is no more news than the rest;
 * nothing dated before the newest release already recorded is ever announced,
   so raising the retention depth, or an eviction from the bounded record,
   cannot resurrect old news.
@@ -48,6 +50,7 @@ class Pending:
     releases: list[str] = field(default_factory=list)
     wines: list[str] = field(default_factory=list)
     marks_before: dict[str, str] = field(default_factory=dict)
+    seeded_before: set[str] = field(default_factory=set)
 
 
 def _remember(record: dict[str, None], key: str, cap: int) -> None:
@@ -75,13 +78,19 @@ class Announcer:
         #: monthly release's ids are recorded either way, so it would never be
         #: announced at all.
         self._high_water: dict[str, str] = {}
-        #: False until a record exists to compare against.
-        self._armed = False
+        #: The categories whose history has been seeded. One that is not in
+        #: here has nothing to compare against yet, so its next cycle records
+        #: silently instead of announcing its back catalogue.
+        self._seeded: set[str] = set()
 
     @property
     def armed(self) -> bool:
-        """Whether a cycle would announce rather than seed."""
-        return self._armed
+        """Whether any category would announce rather than seed."""
+        return bool(self._seeded)
+
+    def is_armed(self, kind: str) -> bool:
+        """Whether a cycle would announce, rather than seed, for this category."""
+        return kind in self._seeded
 
     def restore(self, stored: Any) -> None:
         """Adopt a persisted record.
@@ -112,7 +121,17 @@ class Announcer:
             if isinstance(high_water, dict)
             else {}
         )
-        self._armed = True
+
+        # A record from 1.2.0 predates per-category seeding. Every category it
+        # holds a mark for has been seeded; one without a mark either never
+        # loaded or only has undated releases, and seeding it again silently
+        # is the safe direction for both.
+        seeded = stored.get("seeded")
+        self._seeded = (
+            {str(k) for k in seeded}
+            if isinstance(seeded, list)
+            else set(self._high_water)
+        )
 
     def as_stored(self) -> dict[str, Any]:
         """The record, in the shape `restore` accepts."""
@@ -120,6 +139,7 @@ class Announcer:
             "releases": list(self._releases),
             "wines": list(self._wines),
             "high_water": self._high_water,
+            "seeded": sorted(self._seeded),
         }
 
     def _is_news(self, kind: str, date: str | None) -> bool:
@@ -149,10 +169,16 @@ class Announcer:
         """
         from .sensor import wine_summary
 
-        armed = self._armed
-        pending = Pending(marks_before=dict(self._high_water))
+        pending = Pending(
+            marks_before=dict(self._high_water), seeded_before=set(self._seeded)
+        )
 
         for kind, results in history.items():
+            if not results:
+                continue
+            armed = kind in self._seeded
+            if not armed:
+                _LOGGER.debug("Seeding the announcement record for %s silently", kind)
             # Oldest first, so a burst reads in publication order.
             for result in reversed(results):
                 release = result["release"]
@@ -179,9 +205,8 @@ class Announcer:
                 if date is not None and (mark is None or date > mark):
                     self._high_water[kind] = date
 
-        if not armed:
-            _LOGGER.debug("Seeded the announcement record; nothing announced")
-        self._armed = True
+            self._seeded.add(kind)
+
         return pending
 
     @callback
@@ -204,6 +229,9 @@ class Announcer:
         for wine_id in pending.wines:
             self._wines.pop(wine_id, None)
         self._high_water = pending.marks_before
+        # Including the seeding itself: forgetting a seed's ids while staying
+        # armed would make the retry announce the whole backfill.
+        self._seeded = pending.seeded_before
 
     @callback
     def _release_event(self, kind: str, result: ParseResult) -> Event:

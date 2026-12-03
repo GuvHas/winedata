@@ -72,6 +72,29 @@ def _fingerprint(payload: dict[str, Any]) -> str:
     return hashlib.blake2b(encoded, digest_size=16).hexdigest()
 
 
+def _is_valid_result(result: Any) -> bool:
+    """Whether a cached release has the shape the rest of the code indexes into.
+
+    Only what is read by key is checked: the release's id, title and url,
+    a date that is a string or absent, and a list of wines that each carry an
+    id. Everything else is read with `.get` and tolerates being missing. A
+    record that fails is dropped, and the cycle refetches it like any release
+    it has not seen.
+    """
+    if not isinstance(result, dict):
+        return False
+    release, wines = result.get("release"), result.get("wines")
+    if not isinstance(release, dict) or not isinstance(wines, list):
+        return False
+    if not isinstance(release.get("id"), str) or not release["id"]:
+        return False
+    if not isinstance(release.get("title"), str) or not isinstance(release.get("url"), str):
+        return False
+    if release.get("date") is not None and not isinstance(release["date"], str):
+        return False
+    return all(isinstance(w, dict) and isinstance(w.get("id"), str) for w in wines)
+
+
 def history_storage_key(entry_id: str) -> str:
     """Where one config entry's retained releases live under `.storage`.
 
@@ -292,22 +315,42 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
                             exc_info=True)
             return
 
+        if stored is None:
+            return
+        if not isinstance(stored, dict):
+            _LOGGER.warning("Stored history had an unexpected shape; ignoring it")
+            return
+
         # Restored before the history is validated: a cache whose shape went
         # bad must not also wipe the record of what was already announced,
         # which would make the next cycle announce the refetch.
-        self._announcer.restore((stored or {}).get("seen"))
+        self._announcer.restore(stored.get("seen"))
 
-        history = (stored or {}).get("history")
+        history = stored.get("history")
         if not isinstance(history, dict):
             if history is not None:
                 _LOGGER.warning("Stored history had an unexpected shape; ignoring it")
             return
 
-        restored = {
-            kind: releases
-            for kind, releases in history.items()
-            if isinstance(releases, list) and releases
-        }
+        restored: dict[str, list[ParseResult]] = {}
+        discarded = 0
+        for kind, releases in history.items():
+            if not isinstance(releases, list):
+                discarded += 1
+                continue
+            valid = [r for r in releases if _is_valid_result(r)]
+            discarded += len(releases) - len(valid)
+            if valid:
+                restored[str(kind)] = valid
+        if discarded:
+            # Dropped rather than repaired: a release page is cheap to read
+            # again, and a record the code cannot index into would otherwise
+            # fail every retry the same way, since it stays on disk.
+            _LOGGER.warning(
+                "Discarded %d malformed record(s) from the stored history; "
+                "they will be fetched again",
+                discarded,
+            )
         self._restored_history = restored
         # What a cycle that changes nothing would write. Seeding it here means
         # a restart that finds the site unchanged writes nothing at all.
@@ -619,10 +662,17 @@ class MunskankarnaCoordinator(DataUpdateCoordinator[CoordinatorData]):
         for kind in wanted:
             if kind in releases:
                 continue
-            if (carried := previous.get(kind)) is not None:
-                releases[kind] = {**carried, "stale": True}
             if kind not in history and (carried_history := previous_history.get(kind)):
                 history[kind] = carried_history
+            # Straight after a restart there is no previous snapshot, only what
+            # was restored from disk. Its newest release is the best answer
+            # for a kind that could not refresh, flagged so it is not taken
+            # for this week's.
+            carried = previous.get(kind)
+            if carried is None and history.get(kind):
+                carried = history[kind][0]
+            if carried is not None:
+                releases[kind] = {**carried, "stale": True}
 
         # Recorded, persisted, then announced — in that order. Firing first
         # would leave the events sent and the record behind them missing if
