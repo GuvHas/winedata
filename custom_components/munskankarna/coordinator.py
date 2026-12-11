@@ -49,7 +49,7 @@ from .const import (
     VALUE_ORDER,
 )
 from .events import Announcer
-from .parser import ParseResult, ReleaseDict, WineDict
+from .parser import ParseResult, ReleaseDict, WineDict, build_product_url
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -156,6 +156,15 @@ def _normalized_result(result: Any) -> ParseResult | None:
             "summary": release.get("summary"),
             "wine_count": wine_count,
         },
+        # Rebuilt rather than trusted: a link cached before Systembolaget's
+        # URL handling changed would otherwise stay broken until the release
+        # left the archive.
+        "wines": [
+            {**w, "product_url": build_product_url(w.get("article_number"))}
+            if w.get("article_number")
+            else w
+            for w in wines
+        ],
     }  # type: ignore[return-value]
 
 

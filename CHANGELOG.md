@@ -3,6 +3,19 @@
 The Release workflow publishes the section matching the manifest version as
 the top of that GitHub Release's notes.
 
+## Unreleased
+
+### Systembolaget links work again
+
+- From December 2026 Munskänkarna lists the short varunummer (`95040`)
+  instead of Systembolaget's full product number (`9504001`). Links built
+  from it returned 404, or opened an unrelated product that owns the short
+  number. Short numbers now link to the standard bottle (`…/9504001/`); full
+  numbers from older releases are unchanged.
+- Links already saved in the archive are rebuilt on restart, so recent
+  releases are fixed without waiting for them to be fetched again.
+- `article_number` still shows the number as Munskänkarna prints it.
+
 ## 1.3.2
 
 Fixes from an external review of 1.3.1. Entity ids, config entries and stored
