@@ -3,7 +3,10 @@
 The Release workflow publishes the section matching the manifest version as
 the top of that GitHub Release's notes.
 
-## Unreleased
+## 1.3.3
+
+Fixes Systembolaget links for Munskänkarna's December 2026 releases. Entity
+ids and config entries are unchanged; nothing to do after updating but restart.
 
 ### Systembolaget links work again
 
