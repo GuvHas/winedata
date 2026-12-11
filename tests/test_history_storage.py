@@ -449,3 +449,24 @@ async def test_a_restored_release_covers_a_failed_kind_after_restart(
     assert hit["release"]["id"] == "h-2026-08-20"
     assert hit.get("stale") is True, "a release that did not refresh must say so"
     assert coordinator.retained(KIND_HITLISTAN), "Hitlistan fell out of history"
+
+
+def test_cached_bare_varunummer_links_are_repaired_on_load() -> None:
+    """A link cached before the varunummer fix must not stay broken.
+
+    Releases stay in the archive for weeks, so the fixed URL is rebuilt from
+    the article number on load instead of trusting the stored one.
+    """
+    from custom_components.munskankarna.coordinator import _normalized_result
+
+    cached = _result("t-2026-12-18")
+    cached["wines"] = [
+        {**cached["wines"][0], "article_number": "95040",
+         "product_url": "https://www.systembolaget.se/produkt/vin/95040/"},
+        {**cached["wines"][0], "id": "t-2026-12-18/webbvin",
+         "article_number": None, "product_url": None},
+    ]
+    loaded = _normalized_result(cached)
+    assert loaded is not None
+    urls = [w["product_url"] for w in loaded["wines"]]
+    assert urls == ["https://www.systembolaget.se/produkt/vin/9504001/", None]

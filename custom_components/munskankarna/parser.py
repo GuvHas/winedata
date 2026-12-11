@@ -365,10 +365,36 @@ def normalize_article_number(value: str | None) -> str | None:
     return digits if 3 <= len(digits) <= 10 else None
 
 
+#: Longest bare varunummer. Systembolaget's product number is the varunummer
+#: followed by a two-digit package code ("95040" + "01" = 9504001), so anything
+#: this short is a varunummer without its package code.
+_MAX_VARUNUMMER_DIGITS: Final = 5
+#: Package code of the standard bottle, the one a tasting panel grades.
+_DEFAULT_PACKAGE_CODE: Final = "01"
+
+
+def product_number(article_number: str | None) -> str | None:
+    """Systembolaget's full product number for an article number, or None.
+
+    From December 2026 Munskänkarna prints and links the bare varunummer
+    ("95040") instead of the product number ("9504001"). Systembolaget answers
+    the bare number with a 404, or worse with an unrelated product that
+    happens to own it: /91803 is a gift box, not Champagne Labruyère at
+    9180301. Short numbers get the standard bottle's package code; full
+    product numbers from older releases pass through unchanged.
+    """
+    normalized = normalize_article_number(article_number)
+    if normalized is None:
+        return None
+    if len(normalized) <= _MAX_VARUNUMMER_DIGITS:
+        return normalized + _DEFAULT_PACKAGE_CODE
+    return normalized
+
+
 def build_product_url(article_number: str | None) -> str | None:
     """Canonical product URL, or ``None`` when there is no article number."""
-    normalized = normalize_article_number(article_number)
-    return f"{PRODUCT_URL_BASE}/{normalized}/" if normalized else None
+    number = product_number(article_number)
+    return f"{PRODUCT_URL_BASE}/{number}/" if number else None
 
 
 def build_search_url(query: str) -> str:
